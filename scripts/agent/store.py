@@ -152,6 +152,16 @@ def get_conversation_meta(username: str, conversation_id: str) -> dict | None:
     return dict(row) if row else None
 
 
+def set_conversation_model(username: str, conversation_id: str, provider: str, model: str) -> None:
+    """Re-point a conversation at a different connection/model, so reopening
+    it later restores the one the user last switched to."""
+    with _chat_db(username) as conn:
+        conn.execute(
+            "UPDATE conversations SET provider = ?, model = ? WHERE id = ?",
+            (provider, model, conversation_id),
+        )
+
+
 def get_session_stats(username: str, conversation_id: str) -> dict:
     """Cumulative turn/token/latency stats for a conversation.
 

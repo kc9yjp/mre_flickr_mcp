@@ -107,13 +107,20 @@ async def chat_stream(request: Request):
         if not store.conversation_exists(username, conversation_id):
             return JSONResponse({"error": "conversation not found"}, status_code=404)
         # Use per-conversation connection/model unless caller explicitly overrides.
+        meta = store.get_conversation_meta(username, conversation_id)
         if not connection_override and not model_override:
-            meta = store.get_conversation_meta(username, conversation_id)
             if meta:
                 cconn = meta.get("provider") or None
                 cmodel = meta.get("model") or None
                 if cconn or cmodel:
                     cfg = settings.resolve_cfg(nsid, cconn, cmodel)
+        elif meta and cfg.get("connection_id") and (
+            (meta.get("provider"), meta.get("model")) != (cfg["connection_id"], cfg.get("model", ""))
+        ):
+            # Switched connection/model mid-conversation in the chat header —
+            # persist it so reopening the conversation doesn't snap back to
+            # the one it was started on.
+            store.set_conversation_model(username, conversation_id, cfg["connection_id"], cfg.get("model", ""))
     elif resume:
         return JSONResponse({"error": "conversation_id is required to resume"}, status_code=400)
     else:

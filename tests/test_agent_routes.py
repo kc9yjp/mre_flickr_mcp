@@ -193,6 +193,40 @@ def test_chat_stream_lock_is_keyed_by_conversation(client, chat_data_dir, monkey
     assert calls == [(USERNAME, conv)]
 
 
+def test_chat_stream_override_repoints_existing_conversation(client, chat_data_dir, monkeypatch):
+    """Picking a different connection/model in the chat header for an
+    existing conversation persists it, so reopening the conversation later
+    doesn't snap back to the (possibly now-broken) one it was started on."""
+    from agent import loop, settings, store
+
+    conv = store.create_conversation(USERNAME, "hello", "zen", "qwen3.6-plus")
+    _login(client)
+    monkeypatch.setattr(
+        settings, "resolve_cfg",
+        lambda nsid, cid=None, model=None: {
+            "model": model or "m", "base_url": "http://x/v1", "connection_id": cid or "zen",
+        },
+    )
+    captured = {}
+
+    async def fake_run_turn(user, conversation_id, message, cfg, *args, **kwargs):
+        captured["cfg"] = cfg
+        yield {"type": "done"}
+
+    monkeypatch.setattr(loop, "run_turn", fake_run_turn)
+
+    resp = client.post(
+        "/api/chat/stream", headers=HEADERS,
+        json={"message": "hi", "conversation_id": conv,
+              "connection": "lm-studio", "model": "qwen/qwen3.5-9b"},
+    )
+    assert resp.status_code == 200
+    assert captured["cfg"]["connection_id"] == "lm-studio"
+    assert store.get_conversation_meta(USERNAME, conv) == {
+        "provider": "lm-studio", "model": "qwen/qwen3.5-9b",
+    }
+
+
 def test_chat_stream_requires_message_or_images(client, chat_data_dir, monkeypatch):
     from agent import settings
 

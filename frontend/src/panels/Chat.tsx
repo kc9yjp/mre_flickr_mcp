@@ -1007,6 +1007,14 @@ export function Chat() {
   const visionEnabled = !!(
     curConnectionId && curModel && llmCfg?.connections[curConnectionId]?.models?.[curModel]?.vision
   );
+  // The selection may not be among the listed options — e.g. a reopened
+  // conversation started on a connection whose model list now fails to load
+  // (expired key, unreachable host). A <select> whose value matches no
+  // option silently *displays* the first one, so the header would show a
+  // different connection than the one messages are actually sent to.
+  const selectionListed =
+    !connectionModel || (modelsByConnection[curConnectionId] ?? []).includes(curModel);
+  const selectedConn = llmCfg?.connections[curConnectionId];
 
   return (
     <div className="panel chat">
@@ -1035,6 +1043,11 @@ export function Chat() {
           className="chat-connection-model-select"
         >
           {!connectionModel && <option value="">(select connection: model)</option>}
+          {!selectionListed && (
+            <option value={connectionModel}>
+              {selectedConn?.name || curConnectionId}{selectedConn?.paused ? " (paused)" : ""}: {curModel} (unavailable)
+            </option>
+          )}
           {llmCfg && Object.entries(llmCfg.connections).map(([cid, conn]) => {
             // Hide a paused connection from the picker — unless it's the one
             // already selected (e.g. it got paused mid-conversation), so the
