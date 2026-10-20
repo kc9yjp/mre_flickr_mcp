@@ -10,6 +10,7 @@ WRITE_TOOLS: frozenset[str] = frozenset({
     # Flickr-mutating
     "update_photo", "add_comment", "delete_comment",
     "fave_photo", "remove_fave",
+    "add_person_to_photo", "remove_person_from_photo",
     "set_visibility", "set_location", "remove_location",
     "set_safety_level", "set_content_type", "set_dates",
     "add_to_album", "remove_from_album",

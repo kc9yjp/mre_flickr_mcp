@@ -348,6 +348,78 @@ TOOLS = [
         },
     ),
     Tool(
+        name="get_photo_people",
+        description=(
+            "List the people tagged in a photo (Flickr \"people tags\" — who is in "
+            "the photo, not keyword tags), fetched live from the API. Works for any "
+            "photo you can see. Each entry includes an `is_you` flag and, when the "
+            "tag was placed on a region, its x/y/w/h box."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "photo_id": {"type": "string", "description": "Flickr photo ID"},
+            },
+            "required": ["photo_id"],
+        },
+    ),
+    Tool(
+        name="add_person_to_photo",
+        description=(
+            "Tag a person as appearing in a photo (flickr.photos.people.add). "
+            "Defaults to tagging yourself. Tagging someone else requires that you "
+            "are a contact of theirs and that their privacy settings allow it; "
+            "Flickr rejects the call otherwise. Already-tagged is reported as success."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "photo_id": {"type": "string", "description": "Flickr photo ID"},
+                "user_id":  {"type": "string", "description": "NSID, username, or profile URL of the person to tag (default: you)"},
+                "person_x": {"type": "integer", "description": "Optional left edge of the person's box, in pixels of the photo's medium size"},
+                "person_y": {"type": "integer", "description": "Optional top edge of the box"},
+                "person_w": {"type": "integer", "description": "Optional box width"},
+                "person_h": {"type": "integer", "description": "Optional box height"},
+            },
+            "required": ["photo_id"],
+        },
+    ),
+    Tool(
+        name="remove_person_from_photo",
+        description=(
+            "Remove a person tag from a photo (flickr.photos.people.delete). "
+            "Defaults to removing yourself. You can remove a tag of yourself, a "
+            "tag you added, or any tag on your own photo."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "photo_id": {"type": "string", "description": "Flickr photo ID"},
+                "user_id":  {"type": "string", "description": "NSID, username, or profile URL of the tagged person (default: you)"},
+            },
+            "required": ["photo_id"],
+        },
+    ),
+    Tool(
+        name="get_photos_of_person",
+        description=(
+            "Search for photos a person is tagged in via Flickr people tags "
+            "(flickr.people.getPhotosOf), fetched live — includes photos owned by "
+            "anyone, not just your own library. Defaults to photos of you. Use "
+            "`owner_id` to restrict to one photographer's photos (e.g. \"me\" for "
+            "your own photos that someone is tagged in)."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "user_id":  {"type": "string", "description": "NSID, username, or profile URL of the tagged person (default: you)"},
+                "owner_id": {"type": "string", "description": "Optional: only photos owned by this user (NSID, username, URL, or \"me\")"},
+                "limit":    {"type": "integer", "description": "Max results per page (default 50, max 500)"},
+                "page":     {"type": "integer", "description": "Page number (default 1)"},
+            },
+        },
+    ),
+    Tool(
         name="get_photostream_stats",
         description="Get total view counts across all photos, sets, and galleries for a given date.",
         inputSchema={
@@ -1158,6 +1230,109 @@ async def _get_user_photos(args):
     } for p in photos], indent=2))]
 
 
+def _own_nsid() -> str:
+    try:
+        return flickr_api._load_credentials().get("user_nsid", "")
+    except RuntimeError:
+        return ""
+
+
+def _person_arg(args, key: str = "user_id") -> str:
+    """Resolve an optional user argument to an NSID, defaulting to the caller."""
+    value = (args.get(key) or "").strip()
+    if not value or value.lower() == "me":
+        nsid = _own_nsid()
+        if not nsid:
+            raise RuntimeError("Not logged in — cannot determine your own NSID")
+        return nsid
+    return flickr_api.resolve_user_id(value)
+
+
+async def _get_photo_people(args):
+    photo_id = args["photo_id"]
+    data = flickr_api._api_get("flickr.photos.people.getList", {"photo_id": photo_id})
+    people = data.get("people", {})
+    own = _own_nsid()
+    result = []
+    for p in people.get("person", []):
+        entry = {
+            "nsid":        p.get("nsid", ""),
+            "username":    p.get("username", ""),
+            "realname":    p.get("realname", ""),
+            "profile_url": f"https://www.flickr.com/people/{p.get('path_alias') or p.get('nsid', '')}/",
+            "added_by":    p.get("added_by", ""),
+            "is_you":      bool(own) and p.get("nsid") == own,
+        }
+        if "x" in p:
+            entry["box"] = {k: int(p[k]) for k in ("x", "y", "w", "h") if k in p}
+        result.append(entry)
+    return [TextContent(type="text", text=json.dumps({
+        "photo_id": photo_id,
+        "total":    int(people.get("total", len(result)) or 0),
+        "people":   result,
+    }, indent=2))]
+
+
+async def _add_person_to_photo(args):
+    photo_id = args["photo_id"]
+    user_id = _person_arg(args)
+    params = {"photo_id": photo_id, "user_id": user_id}
+    for k in ("person_x", "person_y", "person_w", "person_h"):
+        if args.get(k) is not None:
+            params[k] = str(int(args[k]))
+    try:
+        flickr_api._api_post("flickr.photos.people.add", params)
+    except Exception as e:
+        # "Person already tagged in photo" is the end state the caller
+        # wanted, so treat it as success (same as add_to_group's
+        # "Photo already in pool"). Matched on the message since Flickr
+        # doesn't document a stable code for it.
+        if isinstance(e, flickr_api.FlickrAPIError) and "already" in str(e).lower():
+            return [TextContent(type="text", text=f"{user_id} is already tagged in photo {photo_id}.")]
+        logging.warning("add_person_to_photo: failed for photo %s, user %s: %s", photo_id, user_id, e)
+        raise
+    return [TextContent(type="text", text=f"Tagged {user_id} in photo {photo_id}.")]
+
+
+async def _remove_person_from_photo(args):
+    photo_id = args["photo_id"]
+    user_id = _person_arg(args)
+    try:
+        flickr_api._api_post("flickr.photos.people.delete", {"photo_id": photo_id, "user_id": user_id})
+    except Exception as e:
+        logging.warning("remove_person_from_photo: failed for photo %s, user %s: %s", photo_id, user_id, e)
+        raise
+    return [TextContent(type="text", text=f"Removed {user_id} from photo {photo_id}.")]
+
+
+async def _get_photos_of_person(args):
+    user_id = _person_arg(args)
+    params = {
+        "user_id":  user_id,
+        "per_page": str(max(1, min(500, int(args.get("limit", 50))))),
+        "page":     str(max(1, int(args.get("page", 1)))),
+        "extras":   "owner_name,path_alias,date_taken,views",
+    }
+    if args.get("owner_id"):
+        params["owner_id"] = _person_arg(args, "owner_id")
+    data = flickr_api._api_get("flickr.people.getPhotosOf", params)
+    photos = data.get("photos", {})
+    return [TextContent(type="text", text=json.dumps({
+        "user_id":       user_id,
+        "page":          int(photos.get("page", 1) or 1),
+        "has_next_page": bool(photos.get("has_next_page")),
+        "photos": [{
+            "id":         p["id"],
+            "title":      p.get("title", ""),
+            "owner":      p.get("owner", ""),
+            "owner_name": p.get("ownername", ""),
+            "date_taken": p.get("datetaken", ""),
+            "views":      int(p.get("views", 0) or 0),
+            "url":        f"https://www.flickr.com/photos/{p.get('pathalias') or p.get('owner', '')}/{p['id']}/",
+        } for p in photos.get("photo", [])],
+    }, indent=2))]
+
+
 async def _get_photostream_stats(args):
     from datetime import date as date_type, timedelta
     query_date = args.get("date", (date_type.today() - timedelta(days=1)).isoformat())
@@ -1436,6 +1611,10 @@ HANDLERS = {
     "get_upload_status":    lambda _: _get_upload_status(),
     "get_person_info":      _get_person_info,
     "get_user_photos":      _get_user_photos,
+    "get_photo_people":     _get_photo_people,
+    "add_person_to_photo":  _add_person_to_photo,
+    "remove_person_from_photo": _remove_person_from_photo,
+    "get_photos_of_person": _get_photos_of_person,
     "get_photostream_stats": _get_photostream_stats,
     "get_popular_photos":   _get_popular_photos,
     "get_photo_faves":      _get_photo_faves,

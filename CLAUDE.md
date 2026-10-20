@@ -139,7 +139,7 @@ keeper_list       — photo_id, note (photos flagged as worth keeping despite we
 
 ## MCP Tools
 
-72 tools across `scripts/tools/{photos,albums,groups,contacts,galleries,publish_queue,sync}.py`.
+76 tools across `scripts/tools/{photos,albums,groups,contacts,galleries,publish_queue,sync}.py`.
 See **[TOOLS.md](TOOLS.md)** for the full catalog with parameters — kept
 there rather than duplicated here so there's one place to update when tools
 change. A few worth knowing up front:

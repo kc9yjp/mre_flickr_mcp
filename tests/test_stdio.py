@@ -73,6 +73,8 @@ class TestStdioProtocol:
             "find_weak_photos", "set_visibility", "set_location", "sync",
             "list_recent_syncs", "get_exif", "get_upload_status",
             "get_person_info", "get_user_photos", "get_photostream_stats", "get_popular_photos",
+            "get_photo_people", "add_person_to_photo", "remove_person_from_photo",
+            "get_photos_of_person",
             "get_gallery_photos", "get_group_photos", "get_faves",
             "get_recent_activity", "get_unreplied_comments", "remove_fave", "remove_location",
             "join_group", "leave_group", "set_safety_level", "set_content_type",

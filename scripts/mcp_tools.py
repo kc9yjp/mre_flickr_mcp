@@ -84,6 +84,7 @@ from tools.photos import (  # noqa: E402, F401
     _set_content_type, _set_dates, _get_exif, _get_upload_status,
     _get_person_info, _get_user_photos, _get_photostream_stats, _get_popular_photos,
     _get_photo_faves, _get_faves, _get_recent_activity,
+    _get_photo_people, _add_person_to_photo, _remove_person_from_photo, _get_photos_of_person,
 )
 from tools.albums import (  # noqa: E402, F401
     _find_albums, _get_all_albums, _get_album_photos, _add_to_album,

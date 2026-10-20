@@ -1,6 +1,6 @@
 # MCP Tools
 
-Full catalog of the 72 MCP tools exposed by this server, grouped by the
+Full catalog of the 76 MCP tools exposed by this server, grouped by the
 module that defines them under `scripts/tools/`. See
 [ARCHITECTURE.md](ARCHITECTURE.md#mcp-tool-layer) for how these are
 aggregated, dispatched, and threaded.
@@ -22,7 +22,7 @@ confirmation UI provides.
 
 ---
 
-## Photos (`tools/photos.py`) — 33 tools
+## Photos (`tools/photos.py`) — 37 tools
 
 | Tool | Write | Parameters | Description |
 |---|:---:|---|---|
@@ -49,6 +49,10 @@ confirmation UI provides.
 | `get_upload_status` | | | Upload bandwidth and storage status for the current month. |
 | `get_person_info` | | `user_id`* (NSID or username) | Public profile info for any Flickr user. |
 | `get_user_photos` | | `user_id`*, `limit` (default 30, max 100) | List any Flickr user's public photostream, live from the API — most recent uploads first. Useful for previewing someone before deciding to follow them. |
+| `get_photo_people` | | `photo_id`* | People tagged in a photo (Flickr people tags, not keyword tags), live from the API, with an `is_you` flag and region box if set. |
+| `add_person_to_photo` | ✍️ | `photo_id`*, `user_id` (default: you), `person_x`/`person_y`/`person_w`/`person_h` | Tag a person in a photo. Tagging others requires being their contact and their privacy settings allowing it. Already-tagged counts as success. |
+| `remove_person_from_photo` | ✍️ | `photo_id`*, `user_id` (default: you) | Remove a person tag from a photo. |
+| `get_photos_of_person` | | `user_id` (default: you), `owner_id`, `limit` (default 50, max 500), `page` | Photos a person is tagged in, from any owner, live via `flickr.people.getPhotosOf`. `owner_id` restricts to one photographer. |
 | `get_photostream_stats` | | | Total view counts across all photos, sets, and galleries for a given date. |
 | `get_popular_photos` | | | Most popular photos sorted by favorites, comments, or views. |
 | `get_photo_faves` | | `photo_id`*, `limit` (default 50) | Who favorited a photo, with a `you_follow` flag from the local contacts DB. |

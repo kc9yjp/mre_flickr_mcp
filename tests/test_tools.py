@@ -814,6 +814,95 @@ class TestLocation:
 
 
 # ---------------------------------------------------------------------------
+# people tags
+# ---------------------------------------------------------------------------
+
+class TestPeopleTags:
+    @pytest.mark.asyncio
+    async def test_add_defaults_to_self(self, api_post):
+        import mcp_tools
+        api_post.return_value = {"stat": "ok"}
+        result = await mcp_tools._add_person_to_photo({"photo_id": "photo1"})
+        assert "Tagged" in _text(result)
+        api_post.assert_called_once_with(
+            "flickr.photos.people.add",
+            {"photo_id": "photo1", "user_id": FAKE_CREDS["user_nsid"]},
+        )
+
+    @pytest.mark.asyncio
+    async def test_add_with_box(self, api_post):
+        import mcp_tools
+        api_post.return_value = {"stat": "ok"}
+        await mcp_tools._add_person_to_photo({
+            "photo_id": "photo1", "user_id": "11111111@N00",
+            "person_x": 10, "person_y": 20, "person_w": 30, "person_h": 40,
+        })
+        params = api_post.call_args[0][1]
+        assert params["user_id"] == "11111111@N00"
+        assert (params["person_x"], params["person_h"]) == ("10", "40")
+
+    @pytest.mark.asyncio
+    async def test_add_already_tagged_is_success(self, api_post):
+        import flickr_api
+        import mcp_tools
+        api_post.side_effect = flickr_api.FlickrAPIError(3, "Person already in photo")
+        result = await mcp_tools._add_person_to_photo({"photo_id": "photo1"})
+        assert "already tagged" in _text(result)
+
+    @pytest.mark.asyncio
+    async def test_add_other_error_raises(self, api_post):
+        import flickr_api
+        import mcp_tools
+        api_post.side_effect = flickr_api.FlickrAPIError(4, "User cannot add this person")
+        with pytest.raises(flickr_api.FlickrAPIError):
+            await mcp_tools._add_person_to_photo({"photo_id": "photo1", "user_id": "11111111@N00"})
+
+    @pytest.mark.asyncio
+    async def test_remove_defaults_to_self(self, api_post):
+        import mcp_tools
+        api_post.return_value = {"stat": "ok"}
+        result = await mcp_tools._remove_person_from_photo({"photo_id": "photo1"})
+        assert "Removed" in _text(result)
+        api_post.assert_called_once_with(
+            "flickr.photos.people.delete",
+            {"photo_id": "photo1", "user_id": FAKE_CREDS["user_nsid"]},
+        )
+
+    @pytest.mark.asyncio
+    async def test_get_photo_people(self, api_get):
+        import mcp_tools
+        api_get.return_value = {"stat": "ok", "people": {"total": 2, "person": [
+            {"nsid": FAKE_CREDS["user_nsid"], "username": "me", "added_by": FAKE_CREDS["user_nsid"]},
+            {"nsid": "11111111@N00", "username": "alice", "path_alias": "alice",
+             "x": "1", "y": "2", "w": "3", "h": "4"},
+        ]}}
+        data = _json(await mcp_tools._get_photo_people({"photo_id": "photo1"}))
+        assert data["total"] == 2
+        assert data["people"][0]["is_you"] is True
+        assert data["people"][1]["is_you"] is False
+        assert data["people"][1]["box"] == {"x": 1, "y": 2, "w": 3, "h": 4}
+        assert data["people"][1]["profile_url"] == "https://www.flickr.com/people/alice/"
+
+    @pytest.mark.asyncio
+    async def test_get_photos_of_person(self, api_get):
+        import mcp_tools
+        api_get.return_value = {"stat": "ok", "photos": {
+            "page": 1, "has_next_page": 1,
+            "photo": [{"id": "p9", "title": "Party", "owner": "22222222@N00",
+                       "ownername": "bob", "pathalias": "bob", "views": "7"}],
+        }}
+        data = _json(await mcp_tools._get_photos_of_person({"owner_id": "me", "limit": 10}))
+        method, params = api_get.call_args[0]
+        assert method == "flickr.people.getPhotosOf"
+        assert params["user_id"] == FAKE_CREDS["user_nsid"]
+        assert params["owner_id"] == FAKE_CREDS["user_nsid"]
+        assert params["per_page"] == "10"
+        assert data["has_next_page"] is True
+        assert data["photos"][0]["url"] == "https://www.flickr.com/photos/bob/p9/"
+        assert data["photos"][0]["views"] == 7
+
+
+# ---------------------------------------------------------------------------
 # comment tools
 # ---------------------------------------------------------------------------
 
