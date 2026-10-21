@@ -85,6 +85,19 @@ class TestStdioProtocol:
         }
         assert expected.issubset(names), f"Missing tools: {expected - names}"
 
+    def test_server_sends_instructions(self, live_server):
+        """The initialize handshake carries server instructions, and every
+        tool they name actually exists."""
+        import re
+
+        import mcp_tools
+
+        instructions = live_server.create_initialization_options().instructions
+        assert instructions and instructions == mcp_tools.INSTRUCTIONS
+        named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", instructions))
+        assert named, "expected tool names in the instructions"
+        assert named <= set(mcp_tools._HANDLERS), f"Unknown tools: {named - set(mcp_tools._HANDLERS)}"
+
     @pytest.mark.asyncio
     async def test_tool_schemas_have_descriptions(self, live_server):
         """Every tool must have a non-empty description."""

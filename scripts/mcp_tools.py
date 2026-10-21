@@ -13,7 +13,33 @@ from flickr_api import _api_get, _api_post, _load_credentials, _load_env  # noqa
 from tools import albums, contacts, galleries, groups, photos, publish_queue
 from tools import sync as sync_tools
 
-server = Server("flickr")
+# Sent to MCP clients in the initialize handshake, which add it to the
+# model's context. External clients only — the Workbench chat agent has its
+# own system prompt (agent/). Keep it short; some clients truncate.
+INSTRUCTIONS = """\
+Tools for managing the logged-in user's own Flickr account: their photos, albums, \
+group pools, contacts, and galleries.
+
+- The local cache (search_photos, find_albums, find_groups, and the stats tools) only \
+holds the user's own library, synced periodically. A cache miss is not "not found": \
+get_photo, get_photo_contexts, and get_group_info fall back to the live API and work \
+for anyone's photos and groups. Use search_all_groups to discover groups beyond the cache. \
+Run `sync` if cached data looks stale.
+- Keyword search tools favor recall (query words are OR-ed across fields), so expect \
+extra results and filter them yourself.
+- NSIDs (e.g. 12345678@N00) are the only stable user identifiers. Usernames and URL \
+aliases can be renamed, so resolve unfamiliar or ambiguous names with get_person_info.
+- add_to_group queues adds that hit a group's posting limit for automatic retry \
+(see get_group_queue). "Awaiting approval" from a moderated group and "already in \
+pool" both count as success.
+- People tags (who appears in a photo: get_photo_people, add_person_to_photo, \
+get_photos_of_person) are separate from keyword tags (search_photos).
+- Tools that change Flickr (editing metadata, visibility, comments, faves, group/album \
+membership, follows) act publicly on the user's account. Confirm with the user before \
+calling them unless they already asked for that specific change.
+"""
+
+server = Server("flickr", instructions=INSTRUCTIONS)
 
 # Re-export sync infrastructure so web.py can import from here without change.
 SYNC_SCRIPT = sync_tools.SYNC_SCRIPT

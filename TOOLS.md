@@ -5,6 +5,11 @@ module that defines them under `scripts/tools/`. See
 [ARCHITECTURE.md](ARCHITECTURE.md#mcp-tool-layer) for how these are
 aggregated, dispatched, and threaded.
 
+MCP clients also receive a short block of usage guidance in the initialize
+handshake (`INSTRUCTIONS` in `scripts/mcp_tools.py`). Update it when a change
+here alters something it describes; `tests/test_stdio.py` fails if it names
+a tool that no longer exists.
+
 Every tool here is available identically to:
 
 - **AI clients** connected over MCP (`/sse`, `/mcp`, or stdio),
