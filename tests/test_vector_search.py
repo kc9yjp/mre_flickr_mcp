@@ -86,7 +86,7 @@ def _groups_db() -> sqlite3.Connection:
     conn.execute("""
         CREATE TABLE groups (
             id TEXT PRIMARY KEY, name TEXT, members INTEGER, pool_count INTEGER,
-            synced_at INTEGER, description TEXT, user_note TEXT,
+            synced_at INTEGER, description TEXT, user_note TEXT, research_md TEXT,
             needs_summary INTEGER DEFAULT 0, summary_md TEXT,
             is_milestone INTEGER DEFAULT 0, fave_min INTEGER, view_min INTEGER,
             open_subject INTEGER, ai_keywords TEXT, summary_generated_at INTEGER

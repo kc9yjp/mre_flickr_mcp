@@ -48,6 +48,43 @@ TOOLS = [
         },
     ),
     Tool(
+        name="update_group",
+        description=(
+            "Save what you've learned about one of the user's groups to the local database (nothing "
+            "changes on Flickr). Only the fields you pass are changed. 'research' replaces the saved "
+            "research, so read the current text with get_group_info and merge first. Setting summary, "
+            "keywords or threshold fields corrects the AI-generated values until the group's name, "
+            "description, note or research next changes. A group the user joined on Flickr's website "
+            "is added automatically."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "group_id": {"type": "string", "description": "Flickr group NSID"},
+                "research": {"type": "string", "description": (
+                    "Markdown findings: posting limits in practice, what gets accepted, activity, "
+                    "top posters. Empty string clears it"
+                )},
+                "summary": {"type": "string", "description": "Short markdown summary of the group and its rules"},
+                "keywords": {"type": "array", "items": {"type": "string"}, "description": "Search keywords (replaces existing)"},
+                "is_milestone": {"type": "boolean", "description": "Whether photos need a minimum view/fave count"},
+                "fave_min": {"type": ["integer", "null"], "description": "Minimum faves to post, null for none"},
+                "view_min": {"type": ["integer", "null"], "description": "Minimum views to post, null for none"},
+                "open_subject": {"type": "boolean", "description": "True if any subject is allowed"},
+            },
+            "required": ["group_id"],
+        },
+    ),
+    Tool(
+        name="refresh_groups",
+        description=(
+            "Quickly re-read the user's joined-groups list from Flickr (~10 seconds), adding groups they "
+            "joined and removing ones they left. Works while a sync is running. Use when the user says "
+            "they joined or left groups on Flickr; for a single group, get_group_info is enough."
+        ),
+        inputSchema={"type": "object", "properties": {}},
+    ),
+    Tool(
         name="add_to_group",
         description=(
             "Add a photo to one or more Flickr group pools. "
@@ -109,18 +146,29 @@ TOOLS = [
     ),
     Tool(
         name="join_group",
-        description="Join a public Flickr group.",
+        description=(
+            "Join a public Flickr group and save it to the local database. Reports whether membership "
+            "actually took effect: groups with rules to accept or admin approval may need the user to "
+            "finish on Flickr's website."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
                 "group_id": {"type": "string", "description": "Flickr group NSID"},
+                "accept_rules": {"type": "boolean", "description": (
+                    "Set true only after showing the user the group's rules (see get_group_info) "
+                    "and getting their agreement"
+                )},
             },
             "required": ["group_id"],
         },
     ),
     Tool(
         name="leave_group",
-        description="Leave a Flickr group you have joined.",
+        description=(
+            "Leave a Flickr group you have joined. Also deletes it from the local database, including "
+            "its note and saved research, and cancels its queued photo adds."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
@@ -159,7 +207,8 @@ TOOLS = [
         description=(
             "Fetch live info for any Flickr group by ID — name, description, rules, "
             "member count, and pool (photo) count — whether or not you've joined it. "
-            "Also reports whether it's one of your joined groups. Use this for groups "
+            "Also reports live from Flickr whether you're a member (updating the local database to "
+            "match), posting limits, moderation, and any saved note/research. Use this for groups "
             "encountered outside your own joined-groups list, e.g. a group a photo you "
             "don't own belongs to."
         ),
@@ -250,7 +299,8 @@ TOOLS = [
 # the optional vector-search path so both return identically shaped rows.
 _GROUP_COLUMNS = (
     "id, name, members, pool_count, description, summary_md, "
-    "is_milestone, fave_min, view_min, open_subject, user_note"
+    "is_milestone, fave_min, view_min, open_subject, user_note, "
+    "research_md, research_updated_at"
 )
 
 
@@ -265,7 +315,7 @@ async def _find_groups(args):
     if not terms:
         terms = [query]
 
-    columns = ("name", "description", "ai_keywords", "summary_md")
+    columns = ("name", "description", "ai_keywords", "summary_md", "research_md")
     clauses = []
     params = []
     for term in terms:
@@ -368,6 +418,14 @@ async def _vector_group_matches(query: str, budget: int, exclude_ids: set[str]):
     return [by_id[gid] for gid in ids if gid in by_id]
 
 
+_RESEARCH_PREVIEW_CHARS = 300
+
+
+def _fmt_date(ts) -> str | None:
+    """Unix timestamp as a YYYY-MM-DD (UTC) date, or None if unset."""
+    return datetime.datetime.fromtimestamp(ts, datetime.UTC).strftime("%Y-%m-%d") if ts else None
+
+
 def _format_groups_markdown(rows) -> str:
     """Render group rows as a markdown listing, one section per group,
     each headed by the group id so it can be passed straight to
@@ -391,6 +449,12 @@ def _format_groups_markdown(rows) -> str:
 
         if r["user_note"]:
             lines.append(f"- Your note: {r['user_note']}")
+        if r["research_md"]:
+            # Listings can hold dozens of groups; get_group_info has the full text.
+            text = " ".join(r["research_md"].split())
+            if len(text) > _RESEARCH_PREVIEW_CHARS:
+                text = text[:_RESEARCH_PREVIEW_CHARS].rstrip() + "… (full text: get_group_info)"
+            lines.append(f"- Research ({_fmt_date(r['research_updated_at'])}): {text}")
 
         if r["summary_md"]:
             lines.append("")
@@ -419,6 +483,169 @@ async def _set_group_note(args):
         f"Note saved for group {group_id}. It will be incorporated into the group's AI summary "
         "the next time groups are synced."
     ))]
+
+
+def _delete_local_group(conn, group_id: str) -> None:
+    conn.execute("DELETE FROM photo_groups WHERE group_id=?", (group_id,))
+    conn.execute("DELETE FROM groups WHERE id=?", (group_id,))
+
+
+def _reconcile_group(conn, group_id: str, group: dict) -> bool:
+    """Make the local row match a live flickr.groups.getInfo *group*.
+
+    Users often join or leave on Flickr's website, so the local table can be
+    hours behind; Flickr's ``is_member`` flag is authoritative. Returns
+    whether the user is a member. Without the flag, the local row decides
+    and nothing is written.
+    """
+    local = conn.execute("SELECT 1 FROM groups WHERE id=?", (group_id,)).fetchone() is not None
+    if group.get("is_member") is None:
+        return local
+    member = bool(int(flickr_api.field(group["is_member"], 0) or 0))
+    if member and not local:
+        conn.execute(
+            "INSERT OR IGNORE INTO groups (id, name, members, pool_count, description, synced_at, needs_summary) "
+            "VALUES (?, ?, ?, ?, ?, ?, 1)",
+            (
+                group_id,
+                flickr_api.field(group.get("name"), ""),
+                int(flickr_api.field(group.get("members"), 0) or 0),
+                int(flickr_api.field(group.get("pool_count"), 0) or 0),
+                flickr_api.field(group.get("description"), "")[:2000],
+                int(time.time()),
+            ),
+        )
+        logging.info("Group %s added to the local database (now a member)", group_id)
+    elif local and not member:
+        _delete_local_group(conn, group_id)
+        logging.info("Group %s removed from the local database (no longer a member)", group_id)
+    return member
+
+
+def group_info_payload(conn, group_id: str, group: dict) -> dict:
+    """Describe a live getInfo *group* plus the user's saved data for it.
+
+    Shared by the get_group_info tool and the Workbench's group endpoint.
+    Reconciles local membership as a side effect.
+    """
+    joined = _reconcile_group(conn, group_id, group)
+    saved = conn.execute(
+        "SELECT user_note, research_md, research_updated_at FROM groups WHERE id = ?", (group_id,)
+    ).fetchone()
+    return {
+        "id":          group_id,
+        "name":        flickr_api.field(group.get("name"), ""),
+        "description": flickr_api.field(group.get("description"), ""),
+        "rules":       flickr_api.field(group.get("rules"), ""),
+        "members":     int(flickr_api.field(group.get("members"), 0) or 0),
+        "pool_count":  int(flickr_api.field(group.get("pool_count"), 0) or 0),
+        "url":         f"https://www.flickr.com/groups/{group_id}/",
+        "joined":      joined,
+        "moderated":       bool(group.get("ispoolmoderated")),
+        "invitation_only": bool(group.get("invitation_only")),
+        "posting_limit":   group.get("throttle"),
+        "your_note":   saved["user_note"] if saved else None,
+        "research":    saved["research_md"] if saved else None,
+        "research_updated": _fmt_date(saved["research_updated_at"]) if saved else None,
+    }
+
+
+async def _update_group(args):
+    group_id = args["group_id"]
+    now = int(time.time())
+    fields: dict = {}
+    if "research" in args:
+        research = (args["research"] or "").strip()
+        fields["research_md"] = research or None
+        fields["research_updated_at"] = now if research else None
+
+    curated: dict = {}
+    if "summary" in args:
+        curated["summary_md"] = args["summary"]
+    if "keywords" in args:
+        keywords = args["keywords"] or []
+        curated["ai_keywords"] = keywords if isinstance(keywords, str) else " ".join(str(k) for k in keywords)
+    for key in ("is_milestone", "open_subject"):
+        if key in args:
+            curated[key] = None if args[key] is None else int(bool(args[key]))
+    for key in ("fave_min", "view_min"):
+        if key in args:
+            curated[key] = None if args[key] is None else int(args[key])
+
+    if not fields and not curated:
+        return [TextContent(type="text", text="Nothing to update — pass research, summary, keywords or a threshold field.")]
+
+    with get_db() as conn:
+        row = conn.execute("SELECT summary_md FROM groups WHERE id=?", (group_id,)).fetchone()
+    if row is None:
+        # Not cached: the user may have just joined on Flickr's website.
+        try:
+            data = flickr_api._api_get("flickr.groups.getInfo", {"group_id": group_id})
+        except FlickrAPIError as e:
+            return [TextContent(type="text", text=f"Group {group_id} not found ({e.flickr_message}).")]
+        with get_db() as conn:
+            if not _reconcile_group(conn, group_id, data.get("group", {})):
+                return [TextContent(type="text", text=f"Group {group_id} was not updated: Flickr says you're not a member.")]
+
+    if curated:
+        fields.update(curated)
+    # Values written here come from a better-informed client than the sync
+    # model, so don't let it overwrite them — unless there's no summary at
+    # all yet. Research on its own is new input for the summary instead.
+    has_summary = bool(curated.get("summary_md") or (row and row["summary_md"]))
+    if curated and has_summary:
+        fields["needs_summary"] = 0
+        fields["summary_generated_at"] = now
+        note = "The AI summary won't be regenerated until the group's details change."
+    else:
+        fields["needs_summary"] = 1
+        note = "The AI summary will be regenerated at the next full groups sync."
+    with get_db() as conn:
+        # Column names come from the fixed keys above, never from the caller.
+        conn.execute(
+            f"UPDATE groups SET {', '.join(f'{k}=?' for k in fields)} WHERE id=?",
+            (*fields.values(), group_id),
+        )
+    changed = ", ".join(k for k in args if k != "group_id")
+    return [TextContent(type="text", text=f"Updated group {group_id} ({changed}). {note}")]
+
+
+def refresh_group_list(conn) -> tuple[list[str], list[str]]:
+    """Re-read the joined-groups list; returns (added, removed) group labels.
+
+    The cheap first step of a full groups sync, without the per-group calls
+    that make one take many minutes.
+    """
+    from flickr_sync import sync_groups
+
+    def snapshot():
+        return {r["id"]: f"{r['name']} ({r['id']})" for r in conn.execute("SELECT id, name FROM groups")}
+
+    before = snapshot()
+    try:
+        sync_groups(conn, log=lambda line: logging.info("[group refresh] %s", line.strip()))
+    except SystemExit:
+        # sync_groups is shared with the CLI scripts, which exit on API errors.
+        raise RuntimeError("Could not fetch the group list from Flickr — see the server log.") from None
+    after = snapshot()
+    return (
+        [label for gid, label in after.items() if gid not in before],
+        [label for gid, label in before.items() if gid not in after],
+    )
+
+
+async def _refresh_groups(args):
+    with get_db() as conn:
+        added, removed = refresh_group_list(conn)
+        total = conn.execute("SELECT COUNT(*) FROM groups").fetchone()[0]
+    lines = [f"Group list refreshed: {total} groups."]
+    if added:
+        lines.append("Added: " + "; ".join(added))
+    if removed:
+        lines.append("Removed: " + "; ".join(removed))
+    if not added and not removed:
+        lines.append("No changes.")
+    return [TextContent(type="text", text="\n".join(lines))]
 
 
 # TODO: read _RETRY_TZ from DB settings key "group_queue_retry_tz" (see db.SETTINGS_DEFAULTS)
@@ -679,13 +906,57 @@ async def _remove_from_group(args):
 
 
 async def _join_group(args):
-    flickr_api._api_post("flickr.groups.join", {"group_id": args["group_id"]})
-    return [TextContent(type="text", text=f"Joined group {args['group_id']}.")]
+    group_id = args["group_id"]
+    url = f"https://www.flickr.com/groups/{group_id}/"
+    params = {"group_id": group_id}
+    if args.get("accept_rules"):
+        params["accept_rules"] = "1"
+    error = None
+    try:
+        flickr_api._api_post("flickr.groups.join", params)
+    except FlickrAPIError as e:
+        error = e.flickr_message
+        logging.warning("join_group: Flickr refused group %s: %s", group_id, error)
+
+    # Accepting the request doesn't guarantee membership (rules, approval),
+    # and a refusal can mean the user is already in, so ask Flickr.
+    try:
+        group = flickr_api._api_get("flickr.groups.getInfo", {"group_id": group_id}).get("group", {})
+        with get_db() as conn:
+            member = _reconcile_group(conn, group_id, group)
+    except RuntimeError as e:
+        logging.warning("join_group: could not confirm membership of %s: %s", group_id, e)
+        if error:
+            return [TextContent(type="text", text=f"Could not join group {group_id}: {error}")]
+        return [TextContent(type="text", text=(
+            f"Flickr accepted the request to join group {group_id}, but membership couldn't be confirmed. "
+            "Check with get_group_info."
+        ))]
+    if member:
+        return [TextContent(type="text", text=f"Joined group {group_id}.")]
+    reason = f"Flickr said: {error}" if error else "Flickr accepted the request, but you're not a member yet"
+    text = (
+        f"Not a member of group {group_id}. {reason}. It may need its rules accepted or an admin's "
+        f"approval; the user can finish at {url}. After that, get_group_info will pick up the membership."
+    )
+    rules = html_to_text(flickr_api.field(group.get("rules"), ""))
+    if rules:
+        text += f"\n\nGroup rules:\n{rules}"
+    return [TextContent(type="text", text=text)]
 
 
 async def _leave_group(args):
-    flickr_api._api_post("flickr.groups.leave", {"group_id": args["group_id"]})
-    return [TextContent(type="text", text=f"Left group {args['group_id']}.")]
+    group_id = args["group_id"]
+    flickr_api._api_post("flickr.groups.leave", {"group_id": group_id})
+    with get_db() as conn:
+        _delete_local_group(conn, group_id)
+        cancelled = conn.execute(
+            "DELETE FROM pending_group_adds WHERE group_id=? AND status='waiting'", (group_id,)
+        ).rowcount
+    text = f"Left group {group_id}."
+    if cancelled:
+        text += f" Cancelled {cancelled} queued photo add(s)."
+    return [TextContent(type="text", text=text)]
 
 
 async def _get_group_photos(args):
@@ -731,20 +1002,8 @@ async def _get_group_info(args):
         return [TextContent(type="text", text=f"Group {group_id} not found ({e.flickr_message}).")]
     group = data.get("group", {})
     with get_db() as conn:
-        joined = conn.execute(
-            "SELECT user_note FROM groups WHERE id = ?", (group_id,)
-        ).fetchone()
-    return [TextContent(type="text", text=json.dumps({
-        "id":          group_id,
-        "name":        flickr_api.field(group.get("name"), ""),
-        "description": flickr_api.field(group.get("description"), ""),
-        "rules":       flickr_api.field(group.get("rules"), ""),
-        "members":     int(flickr_api.field(group.get("members"), 0) or 0),
-        "pool_count":  int(flickr_api.field(group.get("pool_count"), 0) or 0),
-        "url":         f"https://www.flickr.com/groups/{group_id}/",
-        "joined":      joined is not None,
-        "your_note":   joined["user_note"] if joined else None,
-    }, indent=2))]
+        payload = group_info_payload(conn, group_id, group)
+    return [TextContent(type="text", text=json.dumps(payload, indent=2))]
 
 
 async def _get_photo_contexts(args):
@@ -921,6 +1180,8 @@ async def _remove_from_queue(args):
 HANDLERS = {
     "find_groups":       _find_groups,
     "set_group_note":    _set_group_note,
+    "update_group":      _update_group,
+    "refresh_groups":    _refresh_groups,
     "add_to_group":      _add_to_group,
     "remove_from_group": _remove_from_group,
     "join_group":        _join_group,

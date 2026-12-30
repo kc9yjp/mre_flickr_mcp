@@ -127,7 +127,7 @@ never_follow      — contact_id, reason, added_at (excluded from follow suggest
 groups            — id, name, members, pool_count, synced_at, description,
                     user_note, needs_summary, summary_md, is_milestone,
                     fave_min, view_min, open_subject, ai_keywords,
-                    summary_generated_at
+                    summary_generated_at, research_md, research_updated_at
 albums            — id, title, description, primary_photo_id, count_photos, count_views, synced_at
 photo_groups      — photo_id, group_id (which of your photos are in each group)
 sync_log          — type, mode, photos_fetched, synced_at
@@ -139,7 +139,7 @@ keeper_list       — photo_id, note (photos flagged as worth keeping despite we
 
 ## MCP Tools
 
-76 tools across `scripts/tools/{photos,albums,groups,contacts,galleries,publish_queue,sync}.py`.
+78 tools across `scripts/tools/{photos,albums,groups,contacts,galleries,publish_queue,sync}.py`.
 See **[TOOLS.md](TOOLS.md)** for the full catalog with parameters — kept
 there rather than duplicated here so there's one place to update when tools
 change. A few worth knowing up front:
@@ -160,7 +160,7 @@ change. A few worth knowing up front:
 - Web UI routes live inside `main_sse()` alongside the MCP SSE endpoint
 - OAuth login uses a full browser redirect flow: `/login/start` → Flickr → `/oauth/callback`
 - Schema changes must be added to the migrations list in `init_db()` — never use `ALTER TABLE` directly
-- Groups sync sets `groups.needs_summary=1` whenever a group is new, renamed, has a changed description, or gets a `set_group_note` edit — the next `sync --type=groups` regenerates its AI summary (see ARCHITECTURE.md's "Group AI summary")
+- Groups sync sets `groups.needs_summary=1` whenever a group is new, renamed, has a changed description, or gets a `set_group_note` or research-only `update_group` edit — the next `sync --type=groups` regenerates its AI summary (see ARCHITECTURE.md's "Group AI summary")
 - **Group semantic search is strictly opt-in.** Everything in `scripts/vector_search.py` is gated behind `vector_search.enabled()` (`WORKBENCH_VECTOR_SEARCH_ENABLED`, default `false`), `chromadb` is imported lazily inside `get_collection()` so it stays an optional dependency (`requirements-vector.txt`), and no failure there may propagate: an unreachable embedding endpoint or vector store is logged and skipped, leaving groups keyword-searchable as before. Vector state (including the change-detection fingerprint) lives entirely in Chroma, not in `flickr.db` — there is deliberately no migration for it. Backfill after first enabling with `python scripts/sync_groups.py --rebuild-vectors`.
 - **Search tools should favor recall over precision.** Split the query into individual words/terms and OR them across all relevant text columns (e.g. title and description) rather than requiring the whole phrase to match one column — a missed match is worse than a few extra results the caller can filter mentally. See `_find_albums` in `scripts/tools/albums.py` and `_find_groups` in `scripts/tools/groups.py` for the pattern.
 

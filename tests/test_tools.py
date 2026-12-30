@@ -450,6 +450,154 @@ class TestGetGroupInfo:
 
 
 # ---------------------------------------------------------------------------
+# Local group membership and update_group
+# ---------------------------------------------------------------------------
+
+def _live_group(is_member, **extra):
+    return {"group": {
+        "name": {"_content": "Live Group"}, "description": {"_content": "Desc"},
+        "rules": {"_content": "<b>Be nice.</b>"}, "members": {"_content": "9"},
+        "pool_count": {"_content": "8"}, "is_member": is_member, **extra,
+    }}
+
+
+def _group(db, gid):
+    return db.execute("SELECT * FROM groups WHERE id=?", (gid,)).fetchone()
+
+
+class TestGroupMembership:
+    @pytest.mark.asyncio
+    async def test_info_adds_group_joined_on_website(self, db, api_get):
+        import mcp_tools
+        api_get.return_value = _live_group(1, throttle={"mode": "day", "count": "3"}, ispoolmoderated=1)
+        info = _json(await mcp_tools._get_group_info({"group_id": "new@N00"}))
+        assert info["joined"] is True
+        assert info["posting_limit"] == {"mode": "day", "count": "3"}
+        assert info["moderated"] is True
+        row = _group(db, "new@N00")
+        assert (row["name"], row["members"], row["needs_summary"]) == ("Live Group", 9, 1)
+
+    @pytest.mark.asyncio
+    async def test_info_removes_group_left_on_website(self, db, api_get):
+        import mcp_tools
+        api_get.return_value = _live_group(0)
+        info = _json(await mcp_tools._get_group_info({"group_id": "group1@N00"}))
+        assert info["joined"] is False
+        assert _group(db, "group1@N00") is None
+
+    @pytest.mark.asyncio
+    async def test_join_saves_group(self, db, api_get, api_post):
+        import mcp_tools
+        api_get.return_value = _live_group(1)
+        result = await mcp_tools._join_group({"group_id": "new@N00", "accept_rules": True})
+        assert _text(result) == "Joined group new@N00."
+        assert api_post.call_args.args[1]["accept_rules"] == "1"
+        assert _group(db, "new@N00") is not None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("refused", [False, True])
+    async def test_join_reports_when_not_actually_a_member(self, db, api_get, api_post, refused):
+        import flickr_api
+        import mcp_tools
+        api_get.return_value = _live_group(0)
+        if refused:
+            api_post.side_effect = flickr_api.FlickrAPIError(9, "Must accept rules")
+        text = _text(await mcp_tools._join_group({"group_id": "new@N00"}))
+        assert text.startswith("Not a member of group new@N00.")
+        assert "https://www.flickr.com/groups/new@N00/" in text and "Be nice." in text
+        assert ("Must accept rules" in text) is refused
+        assert _group(db, "new@N00") is None
+
+    @pytest.mark.asyncio
+    async def test_leave_cleans_up(self, db, api_post):
+        import mcp_tools
+        db.execute("INSERT OR IGNORE INTO photo_groups VALUES ('p1', 'group1@N00')")
+        db.execute("INSERT INTO pending_group_adds (photo_id, group_id, status, queued_at) "
+                   "VALUES ('p1', 'group1@N00', 'waiting', 1)")
+        db.commit()
+        text = _text(await mcp_tools._leave_group({"group_id": "group1@N00"}))
+        assert "Cancelled 1 queued" in text
+        assert _group(db, "group1@N00") is None
+        for table in ("photo_groups", "pending_group_adds"):
+            assert not db.execute(f"SELECT 1 FROM {table} WHERE group_id='group1@N00'").fetchall()
+
+    @pytest.mark.asyncio
+    async def test_refresh_reports_changes(self, db):
+        import flickr_sync
+        import mcp_tools
+        from unittest.mock import patch
+        with (
+            patch("flickr_sync.flickr_api._load_credentials", return_value={"user_nsid": "me@N00"}),
+            patch.object(flickr_sync, "api_get", return_value={"groups": {"group": [
+                {"nsid": "new@N00", "name": "Fresh", "members": "1", "pool_count": "2"}]}}),
+        ):
+            text = _text(await mcp_tools._refresh_groups({}))
+        assert "Added: Fresh (new@N00)" in text
+        assert "Removed:" in text and "group1@N00" in text
+
+    @pytest.mark.asyncio
+    async def test_refresh_api_failure_does_not_exit_server(self, db):
+        import flickr_sync
+        import mcp_tools
+        from unittest.mock import patch
+        with (
+            patch("flickr_sync.flickr_api._load_credentials", return_value={"user_nsid": "me@N00"}),
+            patch.object(flickr_sync, "api_get", side_effect=SystemExit(1)),
+            pytest.raises(RuntimeError, match="Could not fetch"),
+        ):
+            await mcp_tools._refresh_groups({})
+        assert _group(db, "group1@N00") is not None
+
+
+class TestUpdateGroup:
+    @pytest.mark.asyncio
+    async def test_research_only_requests_new_summary(self, db):
+        import mcp_tools
+        db.execute("UPDATE groups SET needs_summary=0, user_note='mine' WHERE id='group1@N00'")
+        db.commit()
+        await mcp_tools._update_group({"group_id": "group1@N00", "research": "zebra findings " + "x" * 400})
+        row = _group(db, "group1@N00")
+        assert row["research_md"].startswith("zebra findings")
+        assert row["research_updated_at"]
+        assert (row["needs_summary"], row["user_note"]) == (1, "mine")
+        found = _text(await mcp_tools._find_groups({"query": "zebra"}))
+        assert "group1@N00" in found and "full text: get_group_info" in found
+
+    @pytest.mark.asyncio
+    async def test_corrections_stick_and_null_clears(self, db):
+        import mcp_tools
+        db.execute("UPDATE groups SET needs_summary=1, summary_md='old', fave_min=5 WHERE id='group1@N00'")
+        db.commit()
+        await mcp_tools._update_group({
+            "group_id": "group1@N00", "summary": "new", "keywords": ["a", "b"],
+            "fave_min": None, "view_min": 100, "is_milestone": True,
+        })
+        row = _group(db, "group1@N00")
+        assert (row["summary_md"], row["ai_keywords"], row["fave_min"], row["view_min"],
+                row["is_milestone"], row["needs_summary"]) == ("new", "a b", None, 100, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_adds_group_joined_on_website(self, db, api_get):
+        import mcp_tools
+        api_get.return_value = _live_group(1)
+        await mcp_tools._update_group({"group_id": "new@N00", "research": "found"})
+        assert _group(db, "new@N00")["research_md"] == "found"
+
+    @pytest.mark.asyncio
+    async def test_non_member_is_not_added(self, db, api_get):
+        import mcp_tools
+        api_get.return_value = _live_group(0)
+        text = _text(await mcp_tools._update_group({"group_id": "new@N00", "research": "found"}))
+        assert "not a member" in text
+        assert _group(db, "new@N00") is None
+
+    @pytest.mark.asyncio
+    async def test_nothing_to_update(self, db):
+        import mcp_tools
+        assert "Nothing to update" in _text(await mcp_tools._update_group({"group_id": "group1@N00"}))
+
+
+# ---------------------------------------------------------------------------
 # photo_groups: add/remove, get_photo_contexts, get_group_stats, get_photo_group_count
 # ---------------------------------------------------------------------------
 

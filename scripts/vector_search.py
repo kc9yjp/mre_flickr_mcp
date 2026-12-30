@@ -218,6 +218,7 @@ def group_embedding_text(row) -> str:
         _field("summary_md"),
         _field("ai_keywords"),
         _field("user_note"),
+        _field("research_md"),
     ]
     return "\n\n".join(p for p in parts if p)
 
@@ -398,7 +399,7 @@ def _write_group_vectors(conn, collection, cfg: dict, stats: dict, rebuild: bool
     """
     # Read as dicts rather than relying on the caller's row factory — the sync
     # scripts open plain tuple-returning connections.
-    cur = conn.execute("SELECT id, name, description, summary_md, ai_keywords, user_note FROM groups")
+    cur = conn.execute("SELECT id, name, description, summary_md, ai_keywords, user_note, research_md FROM groups")
     columns = [c[0] for c in cur.description]
     rows = [dict(zip(columns, values)) for values in cur.fetchall()]
     stats["total"] = len(rows)

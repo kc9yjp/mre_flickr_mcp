@@ -29,6 +29,7 @@ SYNC_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fl
 MIN_REFRESH_INTERVAL = 7200   # 2 hours — earliest a user can be re-synced
 REFRESH_INTERVAL = 43200      # 12 hours — hard maximum; always refresh by this point
 REFRESH_CHECK_INTERVAL = 600  # 10 minutes — how often the loop wakes to check
+GROUP_REFRESH_INTERVAL = 1800  # 30 minutes — joined-groups list only, see _background_group_refresh
 
 _user_locks: dict[str, asyncio.Lock] = {}  # username -> per-user sync lock
 _active_syncs: dict[str, float] = {}       # label -> start timestamp
@@ -233,6 +234,45 @@ def _flush_queue_for_user(user: dict, flush=None) -> list[dict]:
             return flush(conn)
     finally:
         db._current_user.reset(token)
+
+
+def _refresh_groups_for_user(user: dict):
+    from tools.groups import refresh_group_list
+    token = db._current_user.set(user)
+    try:
+        with get_db_for_user(user["username"], user["nsid"]) as conn:
+            return refresh_group_list(conn)
+    finally:
+        db._current_user.reset(token)
+
+
+async def _background_group_refresh():
+    """Keep each user's joined-groups list current between full syncs.
+
+    A separate task from ``_background_refresh`` because that loop is tied up
+    for hours during a full sync, while users join groups on Flickr's website
+    at any time. Skips a user whose full groups sync is running, since it
+    does the same work.
+    """
+    while True:
+        await asyncio.sleep(GROUP_REFRESH_INTERVAL)
+        try:
+            users = _all_known_users()
+        except Exception:
+            logging.exception("Group list refresh: could not list users")
+            continue
+        for user in users:
+            username = user["username"]
+            if not os.path.exists(db_file(username)):
+                continue
+            if "groups" in _active_syncs or f"groups/{username}" in _active_syncs:
+                continue
+            try:
+                added, removed = await asyncio.to_thread(_refresh_groups_for_user, user)
+                if added or removed:
+                    logging.info("Group list refresh for %s: added %s, removed %s", username, added, removed)
+            except Exception as e:
+                logging.warning("Group list refresh failed for %s: %s", username, e)
 
 
 async def _background_refresh():

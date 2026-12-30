@@ -15,7 +15,7 @@ logging.basicConfig(
 MCP_TRANSPORT = os.environ.get("MCP_TRANSPORT", "sse")
 
 from flickr_api import _load_env, _resolve_api_key, _all_known_users
-from mcp_tools import _background_refresh, server
+from mcp_tools import _background_group_refresh, _background_refresh, server
 from web import main_sse
 
 
@@ -76,6 +76,7 @@ async def main_stdio():
 
     async with stdio_server() as (read_stream, write_stream):
         asyncio.create_task(_background_refresh())
+        asyncio.create_task(_background_group_refresh())
         logging.info("stdio ready — waiting for MCP client")
         await server.run(read_stream, write_stream, server.create_initialization_options())
 

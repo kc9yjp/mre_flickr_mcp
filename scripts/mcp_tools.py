@@ -25,6 +25,9 @@ holds the user's own library, synced periodically. A cache miss is not "not foun
 get_photo, get_photo_contexts, and get_group_info fall back to the live API and work \
 for anyone's photos and groups. Use search_all_groups to discover groups beyond the cache. \
 Run `sync` if cached data looks stale.
+- Users often join groups on Flickr's website. Before saying they aren't in a group, \
+check get_group_info, which reports membership live. If they say they joined or left \
+groups, call refresh_groups. Save what you learn about a group with update_group.
 - Keyword search tools favor recall (query words are OR-ed across fields), so expect \
 extra results and filter them yourself.
 - NSIDs (e.g. 12345678@N00) are the only stable user identifiers. Usernames and URL \
@@ -50,6 +53,7 @@ _sync_phase = sync_tools._sync_phase
 _sync_progress = sync_tools._sync_progress
 _run_sync_script = sync_tools._run_sync_script
 _background_refresh = sync_tools._background_refresh
+_background_group_refresh = sync_tools._background_group_refresh
 cancel_sync = sync_tools.cancel_sync
 
 _ALL_MODULES = [photos, albums, groups, contacts, galleries, publish_queue, sync_tools]
@@ -117,7 +121,7 @@ from tools.albums import (  # noqa: E402, F401
     _remove_from_album, _create_album, _edit_album, _delete_album,
 )
 from tools.groups import (  # noqa: E402, F401
-    _find_groups, _set_group_note, _add_to_group, _remove_from_group,
+    _find_groups, _set_group_note, _update_group, _refresh_groups, _add_to_group, _remove_from_group,
     _join_group, _leave_group, _get_group_photos, _search_all_groups,
     _get_group_info, _get_photo_contexts, _get_group_stats, _get_photo_group_count,
     _get_group_queue, _remove_from_queue,

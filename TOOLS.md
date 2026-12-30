@@ -1,6 +1,6 @@
 # MCP Tools
 
-Full catalog of the 76 MCP tools exposed by this server, grouped by the
+Full catalog of the 78 MCP tools exposed by this server, grouped by the
 module that defines them under `scripts/tools/`. See
 [ARCHITECTURE.md](ARCHITECTURE.md#mcp-tool-layer) for how these are
 aggregated, dispatched, and threaded.
@@ -82,19 +82,21 @@ confirmation UI provides.
 | `edit_album` | ✍️ | `album_id`*, `title`, `description`, `primary_photo_id` | Rename, redescribe, or re-cover an album. |
 | `delete_album` | ✍️ | `album_id`* | Delete an album (photos themselves are not deleted). |
 
-## Groups (`tools/groups.py`) — 15 tools
+## Groups (`tools/groups.py`) — 17 tools
 
 | Tool | Write | Parameters | Description |
 |---|:---:|---|---|
 | `find_groups` | | *(optional keyword)* | Search your joined groups by name, description, or AI-generated summary/keywords (see `sync` with `type='groups'`). Returns a markdown listing, one section per group headed by its id. When the optional semantic search is enabled (`WORKBENCH_VECTOR_SEARCH_ENABLED`), any result slots left over after the keyword matches are filled with thematically similar groups, appended under a "Semantically similar groups" heading — `limit` caps the two combined. |
 | `set_group_note` | ✍️ | `group_id`*, `note`* | Personal note about a group, incorporated into its AI summary the next time groups are synced. |
+| `update_group` | ✍️ | `group_id`*, `research`, `summary`, `keywords`, `is_milestone`, `fave_min`, `view_min`, `open_subject` | Save findings about a group locally (nothing changes on Flickr). `research` replaces the saved research, which sync never overwrites and which feeds the AI summary and search. The other fields correct the AI-generated values. Adds the group first if you joined it on Flickr's website. |
+| `refresh_groups` | | | Re-read your joined-groups list from Flickr (~10s), adding and removing groups to match. Works while a sync is running; also runs automatically every 30 minutes. |
 | `add_to_group` | ✍️ | `photo_id`*, `group_ids`*, `retry_at`, `queue`, `days_offset` | Add a photo to one or more group pools. If the daily posting limit is hit for a group, that group's add is queued for automatic retry while the rest of the list proceeds normally; `queue=true` schedules a future add deliberately (drip-posting); `retry_at` accepts named times (`morning`, `lunchtime`, `afternoon`, `evening`, `night`, `midnight`) or `HH:MM`, resolved in Chicago time; `days_offset` shifts the schedule by N days. |
 | `remove_from_group` | ✍️ | `photo_id`*, `group_id`* | Remove a photo from a group pool. |
-| `join_group` | ✍️ | `group_id`* | Join a public group. |
-| `leave_group` | ✍️ | `group_id`* | Leave a group. |
+| `join_group` | ✍️ | `group_id`*, `accept_rules` | Join a public group and save it locally. Checks that membership took effect, and if not returns the rules and a link to finish on Flickr. |
+| `leave_group` | ✍️ | `group_id`* | Leave a group, delete it locally (with its note and research), and cancel its queued adds. |
 | `get_group_photos` | | `group_id`*, `limit` (default 50), `page` (default 1) | List photos in a group pool. |
 | `search_all_groups` | | `query`*, `limit` (default 20) | Search all Flickr groups, not just ones you've joined. |
-| `get_group_info` | | `group_id`* | Live lookup for any group by ID — name, description, rules, member/pool counts, and whether you've joined it. Use for groups outside your own joined-groups list, e.g. one a photo you don't own belongs to. |
+| `get_group_info` | | `group_id`* | Live lookup for any group by ID — name, description, rules, member/pool counts, posting limits, moderation, your saved note/research, and whether you're a member (live, correcting the local database if it's behind). Use for groups outside your own joined-groups list, e.g. one a photo you don't own belongs to. |
 | `get_photo_contexts` | | `photo_id`*, `force_api` | All group pools and albums a photo currently belongs to — check before `add_to_group` to skip duplicates. |
 | `get_group_stats` | | | How many of your photos are in each joined group, ranked by count. Requires a groups sync. |
 | `get_threshold_groups` | | `metric`* (`faves` / `views`), `order` (`asc` default / `desc`) | Joined groups that require a minimum fave or view count to post, sorted by that threshold. |
