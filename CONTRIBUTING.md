@@ -1,8 +1,19 @@
 # Contributing
 
-Bugs, fixes and planned features are tracked in
+Bugs, fixes and planned features for the application are tracked in
 [GitHub Issues](https://github.com/kc9yjp/mre_flickr_mcp/issues). There is no
-to-do file: if something needs doing, open an issue.
+to-do file: if the code needs a change, open an issue.
+
+## Application or deployment?
+
+- **Application issues** are about the code, and would affect anyone running it.
+  They go in GitHub Issues.
+- **Deployment issues** are about one particular installation: its network,
+  DNS, certificates, Cloudflare or Tailscale settings, or `.env` values. Keep
+  them in a local `DEPLOYMENT.md`, which git ignores, and don't open a GitHub
+  issue for them.
+
+If the fix is a change to a file in this repository, it's an application issue.
 
 ## Opening an issue
 

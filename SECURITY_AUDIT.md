@@ -149,18 +149,15 @@ No hidden admin panels, config files, debug endpoints, or `.env`/`.git` exposure
 
 ## Recommended Fixes
 
-Tracked in GitHub Issues, which hold the details and current status. Priorities
+Application fixes are tracked in GitHub Issues. Deployment findings are handled
+outside this repository (see [CONTRIBUTING.md](CONTRIBUTING.md)). Priorities
 were reviewed on December 30, 2026.
 
 | Issue | Priority | Fix |
 |-------|----------|-----|
-| [#45](https://github.com/kc9yjp/mre_flickr_mcp/issues/45) | Medium | Cloudflare: require TLS 1.2 or newer |
-| [#46](https://github.com/kc9yjp/mre_flickr_mcp/issues/46) | Medium | Stop serving port 8000 over plain HTTP beyond localhost |
 | [#47](https://github.com/kc9yjp/mre_flickr_mcp/issues/47) | Low | Return generic messages for unexpected API errors |
 | [#48](https://github.com/kc9yjp/mre_flickr_mcp/issues/48) | Low | Add the remaining security headers, including a full CSP |
-| [#49](https://github.com/kc9yjp/mre_flickr_mcp/issues/49) | Low | Enable HSTS |
 | [#50](https://github.com/kc9yjp/mre_flickr_mcp/issues/50) | Low | Hide the uvicorn `Server` header |
-| [#51](https://github.com/kc9yjp/mre_flickr_mcp/issues/51) | Low | Tailscale: older CBC ciphers on TLS 1.2 |
 
 Since the audit, `scripts/web.py` has added `X-Content-Type-Options`,
 `Referrer-Policy` and a CSP that blocks framing.

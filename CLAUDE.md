@@ -21,6 +21,11 @@ Bugs, fixes and planned features live in GitHub Issues
 resolves an issue. The repo is public, so keep credentials and personal data
 out of issues.
 
+GitHub is for application issues only. Anything about this particular
+installation (network, certificates, Cloudflare or Tailscale settings) goes in
+the local, git-ignored `DEPLOYMENT.md`. Never commit that file or copy its
+contents to GitHub.
+
 ## Local Development
 
 ```bash
