@@ -20,7 +20,7 @@ from mcp.types import TextContent, Tool
 import flickr_api
 from flickr_api import FlickrAPIError
 from db import get_db
-from tools.groups import _NAMED_TIMES, _RETRY_TZ, _parse_retry_time
+from tools.groups import _NAMED_TIMES, _RETRY_TZ, _parse_retry_time, flush_lock
 from tools.photos import _set_perms
 
 _WHEN_HELP = (
@@ -202,6 +202,11 @@ def _flush_publish_queue(conn, force: bool = False, item_id: int | None = None) 
     of the date reset alone doesn't block the publish — it's recorded as a
     note.
     """
+    with flush_lock(conn, "publishes"):
+        return _flush_publish_queue_locked(conn, force, item_id)
+
+
+def _flush_publish_queue_locked(conn, force: bool, item_id: int | None) -> list[dict]:
     now = int(time.time())
     sql = "SELECT id, photo_id FROM pending_publishes WHERE status='waiting'"
     if item_id is not None:

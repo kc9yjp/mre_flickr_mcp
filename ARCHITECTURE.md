@@ -210,7 +210,7 @@ by the server:
   and group adds (see below) every minute. It doesn't take the sync lock, so
   an hours-long sync can't delay a scheduled publish; the flush functions
   commit after each item so they never hold the write lock across a Flickr
-  call.
+  call, and take a per-user `flush_lock` so an item is never sent twice.
 - Triggered from three places with identical shape: the `sync` MCP tool,
   the JSON API (`POST /api/sync/{type}`), and the background loop.
 
@@ -279,6 +279,8 @@ left to the full sync: `_background_group_refresh()` (`tools/sync.py`) re-reads
 just the joined-groups list every 30 minutes, even while a full sync is
 running, and `get_group_info`/`join_group`/`update_group` correct a single
 group from the live `is_member` flag (`_reconcile_group` in `tools/groups.py`).
+These reads pass `fresh=True` to `_api_get` to skip its 5-minute cache: a stale
+answer here would delete a group's note and research.
 
 **Group vectors** (`vector_search.py`, optional): when
 `WORKBENCH_VECTOR_SEARCH_ENABLED` is on, `sync_groups.py` runs a third phase

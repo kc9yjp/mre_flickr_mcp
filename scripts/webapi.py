@@ -680,7 +680,7 @@ async def api_group_info(request: Request):
 
     token = _ctx.set(user)
     try:
-        data = flickr_api._api_get("flickr.groups.getInfo", {"group_id": group_id})
+        data = flickr_api._api_get("flickr.groups.getInfo", {"group_id": group_id}, fresh=True)
     except flickr_api.FlickrAPIError as e:
         status = 404 if e.code == 1 else 502
         return JSONResponse({"error": e.flickr_message}, status_code=status)

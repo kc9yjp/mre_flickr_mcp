@@ -205,6 +205,20 @@ class TestSyncGroupsSafety:
         self._sync(conn, [{"nsid": "2@N", "name": "Other"}])
         assert _group_row(conn, "1@N") is not None
 
+    def test_every_page_is_fetched(self):
+        conn = _groups_db()
+        _insert_group(conn, "2@N", "Second Page")
+
+        def fake_get(method, extra, fresh=False):
+            return {"groups": {"group": [{"nsid": f"{extra['page']}@N", "name": "x"}], "pages": 2}}
+
+        with (
+            patch("flickr_sync.flickr_api._load_credentials", return_value=FAKE_CREDS),
+            patch("flickr_sync.api_get", fake_get),
+        ):
+            assert flickr_sync.sync_groups(conn) == 2
+        assert _group_row(conn, "2@N") is not None
+
     def test_sync_keeps_research(self):
         conn = _groups_db()
         _insert_group(conn, "1@N", "Old Name")
@@ -256,10 +270,11 @@ class TestSyncGroupSummaries:
         assert "milestone" in row["ai_keywords"]
         assert row["summary_generated_at"]
 
-    def _run_capturing(self, reject_with=None):
-        """Sync one flagged group, returning (updated, cfg of each request)."""
+    def _run_capturing(self, reject_with=None, groups=1):
+        """Sync flagged groups, returning (updated, cfg of each request)."""
         conn = _groups_db()
-        _insert_group(conn, "1@N", "Group One", needs_summary=1)
+        for i in range(groups):
+            _insert_group(conn, f"{i}@N", f"Group {i}", needs_summary=1)
         from agent import llm, settings, prompts_store
         seen = []
 
@@ -270,7 +285,8 @@ class TestSyncGroupSummaries:
             yield {"type": "message", "content": json.dumps({"summary": "x", "keywords": []})}
 
         with (
-            patch.object(settings, "resolve_sync_cfg", return_value=self._fake_cfg()),
+            patch.object(settings, "resolve_sync_cfg",
+                         return_value={**self._fake_cfg(), "sync_throttle_seconds": 0}),
             patch.object(llm, "stream_chat", fake_stream),
             patch.object(prompts_store, "get_prompt_by_code", return_value=None),
         ):
@@ -293,6 +309,24 @@ class TestSyncGroupSummaries:
             flickr_sync.sync_group_summaries(conn, "user@N00")
         assert _group_row(conn, "1@N")["summary_md"] == "corrected"
 
+    def test_research_saved_during_sync_requests_another_summary(self):
+        conn = _groups_db()
+        _insert_group(conn, "1@N", "Group One", needs_summary=1)
+        from agent import llm, settings, prompts_store
+
+        async def fake_stream(cfg, messages, client=None):
+            conn.execute("UPDATE groups SET research_md='new findings'")
+            yield {"type": "message", "content": json.dumps({"summary": "model text", "keywords": []})}
+
+        with (
+            patch.object(settings, "resolve_sync_cfg", return_value=self._fake_cfg()),
+            patch.object(llm, "stream_chat", fake_stream),
+            patch.object(prompts_store, "get_prompt_by_code", return_value=None),
+        ):
+            flickr_sync.sync_group_summaries(conn, "user@N00")
+        row = _group_row(conn, "1@N")
+        assert (row["summary_md"], row["needs_summary"]) == ("model text", 1)
+
     def test_disables_thinking(self):
         updated, seen = self._run_capturing()
         assert updated == 1
@@ -300,9 +334,10 @@ class TestSyncGroupSummaries:
 
     def test_retries_without_reasoning_param_when_provider_rejects_it(self):
         updated, seen = self._run_capturing(
-            "LLM API returned 400: Unsupported parameter: 'reasoning_effort'")
-        assert updated == 1
-        assert [c.get("reasoning_effort") for c in seen] == ["none", None]
+            "LLM API returned 400: Unsupported parameter: 'reasoning_effort'", groups=2)
+        assert updated == 2
+        # The rejection is remembered, so the second group isn't asked twice.
+        assert [c.get("reasoning_effort") for c in seen] == ["none", None, None]
 
     def test_unrelated_llm_error_is_not_retried(self):
         updated, seen = self._run_capturing("LLM API returned 400: Failed to load model")

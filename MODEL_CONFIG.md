@@ -144,7 +144,8 @@ default assumes one). Set to `0` to disable pacing entirely.
 Sync requests always ask for model thinking to be turned off
 (`reasoning_effort: "none"`, or `reasoning.effort` in Responses mode), since
 a local reasoning model can otherwise think for minutes per group. A provider
-that rejects the parameter gets one retry without it. Chat is unaffected.
+that rejects the parameter is retried without it, and isn't sent it again for
+the rest of that run. Chat is unaffected.
 
 ## Connection fields
 

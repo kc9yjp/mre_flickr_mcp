@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 
 from mcp.types import TextContent, Tool
@@ -544,6 +545,9 @@ def _delete_local_group(conn, group_id: str) -> None:
 def _reconcile_group(conn, group_id: str, group: dict) -> bool:
     """Make the local row match a live flickr.groups.getInfo *group*.
 
+    Fetch *group* with ``fresh=True``: this deletes the row, note and research
+    of a group the user isn't in, so it must not act on a cached answer.
+
     Users often join or leave on Flickr's website, so the local table can be
     hours behind; Flickr's ``is_member`` flag is authoritative. Returns
     whether the user is a member. Without the flag, the local row decides
@@ -631,7 +635,7 @@ async def _update_group(args):
     if row is None:
         # Not cached: the user may have just joined on Flickr's website.
         try:
-            data = flickr_api._api_get("flickr.groups.getInfo", {"group_id": group_id})
+            data = flickr_api._api_get("flickr.groups.getInfo", {"group_id": group_id}, fresh=True)
         except FlickrAPIError as e:
             return [TextContent(type="text", text=f"Group {group_id} not found ({e.flickr_message}).")]
         with get_db() as conn:
@@ -789,6 +793,22 @@ _GROUP_ALREADY_IN_POOL_CODE = 3
 GROUP_ALREADY_IN_POOL_NOTE = "Already in this group's pool."
 
 
+_flush_locks: dict[tuple[str, str], threading.Lock] = {}
+
+
+def flush_lock(conn, queue: str) -> threading.Lock:
+    """Lock allowing one flush at a time of *queue* in this user's database.
+
+    The background loop, tools and Workbench can all flush at once, and two
+    that read the same waiting row would both send it to Flickr. Commits
+    first, since waiting while holding the database write lock would block
+    the flush being waited for.
+    """
+    conn.commit()
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
+    return _flush_locks.setdefault((path, queue), threading.Lock())
+
+
 def _flush_group_queue(conn, force: bool = False, item_id: int | None = None) -> list[dict]:
     """Process waiting queue items whose retry_after has passed.
 
@@ -796,6 +816,11 @@ def _flush_group_queue(conn, force: bool = False, item_id: int | None = None) ->
     *item_id* limits the run to that one waiting row (implies force).
     Returns a list of result dicts.
     """
+    with flush_lock(conn, "group_adds"):
+        return _flush_group_queue_locked(conn, force, item_id)
+
+
+def _flush_group_queue_locked(conn, force: bool, item_id: int | None) -> list[dict]:
     now = int(time.time())
     if item_id is not None:
         rows = conn.execute(
@@ -942,10 +967,13 @@ async def _add_to_group(args):
 
     with get_db() as conn:
         _flush_group_queue(conn)
-        results = [
-            _add_photo_to_one_group(conn, photo_id, group_id, retry_at_str, queue_immediately, days_offset)
-            for group_id in group_ids
-        ]
+        results = []
+        for group_id in group_ids:
+            results.append(
+                _add_photo_to_one_group(conn, photo_id, group_id, retry_at_str, queue_immediately, days_offset)
+            )
+            # Don't hold the write lock across the next group's Flickr call.
+            conn.commit()
 
     return [TextContent(type="text", text="\n".join(results))]
 
@@ -976,7 +1004,7 @@ async def _join_group(args):
     # Accepting the request doesn't guarantee membership (rules, approval),
     # and a refusal can mean the user is already in, so ask Flickr.
     try:
-        group = flickr_api._api_get("flickr.groups.getInfo", {"group_id": group_id}).get("group", {})
+        group = flickr_api._api_get("flickr.groups.getInfo", {"group_id": group_id}, fresh=True).get("group", {})
         with get_db() as conn:
             member = _reconcile_group(conn, group_id, group)
     except RuntimeError as e:
@@ -1052,7 +1080,7 @@ async def _search_all_groups(args):
 async def _get_group_info(args):
     group_id = args["group_id"]
     try:
-        data = flickr_api._api_get("flickr.groups.getInfo", {"group_id": group_id})
+        data = flickr_api._api_get("flickr.groups.getInfo", {"group_id": group_id}, fresh=True)
     except FlickrAPIError as e:
         return [TextContent(type="text", text=f"Group {group_id} not found ({e.flickr_message}).")]
     group = data.get("group", {})

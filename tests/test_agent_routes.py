@@ -552,6 +552,8 @@ def test_notes_list_promote_delete(client):
 
     url = f"/api/notes/{keep['id']}/promote"
     assert client.post(url, json={"text": "something else"}, headers=HEADERS).status_code == 409
+    for bad in ([], {}, {"text": 5}):
+        assert client.post(url, json=bad, headers=HEADERS).status_code == 400
     assert client.post(url, json={"text": "Short titles"}, headers=HEADERS).status_code == 200
     assert "Short titles" in prompts_store.get_prompt_by_code(NSID, "user-memory")["text"]
 

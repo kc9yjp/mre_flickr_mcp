@@ -593,6 +593,67 @@ class TestGroupMembership:
         assert _group(db, "group1@N00") is not None
 
 
+class TestMembershipIsNotCached:
+    """Fakes only the network call, so the real GET cache is in play."""
+
+    @pytest.fixture
+    def flickr(self, db, monkeypatch):
+        import flickr_api
+        members = {"group1@N00"}
+
+        def fake_call(verb, method, params_factory):
+            params = params_factory()
+            gid = params.get("group_id")
+            if method == "flickr.groups.getInfo":
+                return _live_group(int(gid in members))
+            if method == "flickr.people.getGroups":
+                return {"groups": {"group": [{"nsid": g, "name": g} for g in sorted(members)]}}
+            if method == "flickr.groups.join":
+                if gid in members:
+                    raise flickr_api.FlickrAPIError(3, "Already a member")
+                members.add(gid)
+            if method == "flickr.groups.leave":
+                members.discard(gid)
+            return {"stat": "ok"}
+
+        monkeypatch.setattr(flickr_api, "_api_call", fake_call)
+        monkeypatch.setattr(flickr_api, "_load_env", lambda: ("key", "secret"))
+        monkeypatch.setattr(flickr_api, "_load_credentials", lambda: {
+            "user_nsid": "me@N00", "oauth_token": "t", "oauth_token_secret": "s"})
+        flickr_api.clear_cache()
+        yield members
+        flickr_api.clear_cache()
+
+    @pytest.mark.asyncio
+    async def test_join_on_website_is_seen_at_once_and_research_survives(self, db, flickr):
+        import mcp_tools
+        assert _json(await mcp_tools._get_group_info({"group_id": "new@N00"}))["joined"] is False
+        flickr.add("new@N00")
+        await mcp_tools._refresh_groups({})
+        await mcp_tools._update_group({"group_id": "new@N00", "research": "findings"})
+        info = _json(await mcp_tools._get_group_info({"group_id": "new@N00"}))
+        assert (info["joined"], info["research"]) == (True, "findings")
+
+    @pytest.mark.asyncio
+    async def test_update_and_join_see_membership_gained_on_website(self, db, flickr):
+        import mcp_tools
+        for gid in ("a@N00", "b@N00"):
+            await mcp_tools._get_group_info({"group_id": gid})
+            flickr.add(gid)
+        assert "Updated" in _text(await mcp_tools._update_group({"group_id": "a@N00", "research": "x"}))
+        assert _text(await mcp_tools._join_group({"group_id": "b@N00"})) == "Joined group b@N00."
+
+    @pytest.mark.asyncio
+    async def test_refresh_after_join_and_leave_agrees_with_flickr(self, db, flickr):
+        import mcp_tools
+        await mcp_tools._refresh_groups({})
+        await mcp_tools._join_group({"group_id": "new@N00"})
+        await mcp_tools._leave_group({"group_id": "group1@N00"})
+        assert "No changes" in _text(await mcp_tools._refresh_groups({}))
+        assert _group(db, "new@N00") is not None
+        assert _group(db, "group1@N00") is None
+
+
 class TestUpdateGroup:
     @pytest.mark.asyncio
     async def test_research_only_requests_new_summary(self, db):

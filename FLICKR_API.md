@@ -30,7 +30,7 @@ Every REST call goes through `scripts/flickr_api.py`:
 | Permission | Login requests `perms=write`. Methods that need `delete` permission, such as `flickr.photos.delete`, would require changing this and logging in again |
 | Retries | Up to 3 attempts on network errors, timeouts, HTTP 429 (honours `Retry-After`), and HTTP 5xx |
 | Errors | A Flickr `stat: fail` response raises `FlickrAPIError` with the numeric `code` |
-| Cache | Reads are cached per user for `FLICKR_CACHE_TTL` seconds (default 300). A write clears cached reads that share an ID with it |
+| Cache | Reads are cached per user for `FLICKR_CACHE_TTL` seconds (default 300). A write clears cached reads that share an ID with it. Group membership reads pass `fresh=True` to skip the cache |
 | Timeout | `FLICKR_HTTP_TIMEOUT` seconds (default 30) |
 
 Login itself uses the `request_token`, `authorize`, and `access_token` endpoints

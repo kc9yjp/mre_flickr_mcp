@@ -37,10 +37,10 @@ load_env = flickr_api._load_env
 load_credentials = flickr_api._load_credentials
 
 
-def api_get(method, extra=None):
+def api_get(method, extra=None, fresh=False):
     """Thin wrapper: translate RuntimeError from flickr_api into sys.exit(1) for script use."""
     try:
-        return flickr_api._api_get(method, extra)
+        return flickr_api._api_get(method, extra, fresh=fresh)
     except RuntimeError as e:
         print(f"API error: {e}", file=sys.stderr)
         sys.exit(1)
@@ -459,9 +459,11 @@ def sync_groups(conn, log=print):
     fetched: dict[str, dict] = {}
     page, pages = 1, 1
     while page <= pages:
+        # Flickr returns every group at once unless per_page is sent; the loop
+        # is a safeguard, since a missing page would look like left groups.
         data = api_get("flickr.people.getGroups", {
-            "user_id": creds["user_nsid"],
-        })
+            "user_id": creds["user_nsid"], "page": str(page),
+        }, fresh=True)
         for g in data["groups"]["group"]:
             fetched[g["nsid"]] = g
         pages = int(data["groups"].get("pages", 1))
@@ -578,12 +580,14 @@ def _build_group_summary_prompt(nsid: str, name: str, description: str, user_not
     )
 
 
-async def _summary_completion(stream, cfg: dict, messages: list[dict], client) -> str:
+async def _summary_completion(stream, cfg: dict, messages: list[dict], client,
+                              no_reasoning_param: set) -> str:
     """Run one summary request with model thinking turned off.
 
     Summaries are simple extraction; a local reasoning model can otherwise
     think for minutes per group, or spend its whole token budget before
-    answering. Providers that reject the parameter get one retry without it.
+    answering. Providers that reject the parameter get one retry without it,
+    and are remembered in *no_reasoning_param* so later groups skip it.
     """
     from agent import llm
 
@@ -594,12 +598,16 @@ async def _summary_completion(stream, cfg: dict, messages: list[dict], client) -
                 content = event["content"]
         return content
 
+    provider = (cfg.get("base_url"), cfg.get("model"), cfg.get("api_mode"))
+    if provider in no_reasoning_param:
+        return await run(cfg)
     try:
         return await run({**cfg, "reasoning_effort": "none"})
     except llm.LLMError as e:
         if "returned 4" not in str(e) or "reasoning" not in str(e).lower():
             raise
-        print(f"  Provider rejected reasoning_effort=none, retrying without it: {e}")
+        print(f"  Provider rejected reasoning_effort=none, continuing without it: {e}")
+        no_reasoning_param.add(provider)
         return await run(cfg)
 
 
@@ -610,6 +618,7 @@ async def _sync_group_summaries_async(conn, nsid: str, rows) -> int:
 
     total = len(rows)
     updated = 0
+    no_reasoning_param: set = set()
     async with httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=15.0)) as client:
         for i, (group_id, name, description, user_note, research) in enumerate(rows):
             # Re-resolved every iteration (instead of once up front) so a
@@ -635,17 +644,21 @@ async def _sync_group_summaries_async(conn, nsid: str, rows) -> int:
             prompt = _build_group_summary_prompt(nsid, name, description, user_note, research)
             messages = [{"role": "user", "content": prompt}]
             try:
-                content = await _summary_completion(stream, cfg, messages, client)
+                content = await _summary_completion(stream, cfg, messages, client, no_reasoning_param)
                 result = _parse_group_summary_json(content)
             except Exception as e:
                 print(f"  Warning: summary generation failed for group {group_id} ({name}): {e}")
             else:
                 keywords = result.get("keywords") or []
                 # needs_summary=1: update_group clears it when a client corrects
-                # the summary, possibly while this loop is running.
+                # the summary, possibly while this loop is running. It stays set
+                # if the prompt's inputs changed meanwhile, so the next sync
+                # redoes the summary with them.
                 conn.execute("""
                     UPDATE groups SET summary_md=?, is_milestone=?, fave_min=?, view_min=?,
-                        open_subject=?, ai_keywords=?, needs_summary=0, summary_generated_at=?
+                        open_subject=?, ai_keywords=?, summary_generated_at=?,
+                        needs_summary = NOT (name IS ? AND description IS ?
+                                             AND user_note IS ? AND research_md IS ?)
                     WHERE id=? AND needs_summary=1
                 """, (
                     result.get("summary", ""),
@@ -655,6 +668,7 @@ async def _sync_group_summaries_async(conn, nsid: str, rows) -> int:
                     None if result.get("open_subject") is None else int(bool(result.get("open_subject"))),
                     " ".join(str(k) for k in keywords),
                     int(time.time()),
+                    name, description, user_note, research,
                     group_id,
                 ))
                 conn.commit()

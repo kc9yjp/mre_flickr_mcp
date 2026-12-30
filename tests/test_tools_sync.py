@@ -179,3 +179,71 @@ class TestBackgroundQueues:
         conn.close()
         assert [r["result"] for r in flushed] == ["success", "success"]
         assert len(writes) >= 2
+
+    @pytest.mark.parametrize("module, func, method", [
+        ("tools.publish_queue", "_flush_publish_queue", "flickr.photos.setPerms"),
+        ("tools.groups", "_flush_group_queue", "flickr.groups.pools.add"),
+    ])
+    def test_simultaneous_flushes_send_each_item_once(self, tmp_path, module, func, method):
+        import importlib
+        import threading
+        import time
+        path = self._db(tmp_path)
+        flush = getattr(importlib.import_module(module), func)
+        sent, errors = [], []
+        start = threading.Barrier(2)
+
+        def fake_post(called, params):
+            time.sleep(0.05)
+            if called == method:
+                sent.append(params["photo_id"])
+            return {"stat": "ok"}
+
+        def run(uncommitted_write):
+            conn = sqlite3.connect(path)
+            conn.row_factory = sqlite3.Row
+            try:
+                start.wait()
+                if uncommitted_write:  # as "post now" does before flushing
+                    conn.execute("INSERT INTO settings (key, value) VALUES ('k', 'x')")
+                flush(conn, force=True)
+                conn.commit()
+            except Exception as e:
+                errors.append(e)
+            finally:
+                conn.close()
+
+        with patch("flickr_api._api_post", fake_post):
+            threads = [threading.Thread(target=run, args=(w,)) for w in (False, True)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        assert errors == []
+        assert sorted(sent) == ["p1", "p2"]
+
+    @pytest.mark.asyncio
+    async def test_add_to_several_groups_does_not_block_a_sync(self, tmp_path):
+        import contextlib
+        from tools import groups
+        path = self._db(tmp_path)
+        writes = []
+
+        @contextlib.contextmanager
+        def fake_get_db():
+            conn = sqlite3.connect(path)
+            conn.row_factory = sqlite3.Row
+            yield conn
+            conn.commit()
+            conn.close()
+
+        def fake_post(*args):
+            with contextlib.closing(sqlite3.connect(path, timeout=0)) as other:
+                other.execute("INSERT INTO settings (key, value) VALUES (?, 'x')", (f"k{len(writes)}",))
+                other.commit()
+            writes.append(args)
+            return {"stat": "ok"}
+
+        with patch.object(groups, "get_db", fake_get_db), patch("flickr_api._api_post", fake_post):
+            await groups._add_to_group({"photo_id": "p9", "group_ids": ["a@N00", "b@N00", "c@N00"]})
+        assert len(writes) == 5  # two already queued, then three new

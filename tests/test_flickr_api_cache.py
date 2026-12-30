@@ -51,6 +51,13 @@ class TestGetCaching:
         assert second == payload
         mock_get.assert_called_once()
 
+    def test_fresh_skips_the_cached_copy_and_replaces_it(self):
+        replies = [_fake_response({"stat": "ok", "n": n}) for n in (1, 2)]
+        with patch("requests.get", side_effect=replies):
+            assert flickr_api._api_get("m", {"group_id": "g"})["n"] == 1
+            assert flickr_api._api_get("m", {"group_id": "g"}, fresh=True)["n"] == 2
+            assert flickr_api._api_get("m", {"group_id": "g"})["n"] == 2
+
     def test_different_params_are_not_cached_together(self):
         payload = {"stat": "ok", "photo": {"id": "123"}}
         with patch("requests.get", return_value=_fake_response(payload)) as mock_get:

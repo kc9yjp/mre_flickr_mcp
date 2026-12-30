@@ -94,7 +94,9 @@ def _client_name() -> str:
         params = request_ctx.get().session.client_params
     except LookupError:
         return "Workbench chat"  # calls handlers directly, outside any MCP request
-    return (params.clientInfo.name if params else "")[:80] or "MCP client"
+    # One line only: get_memory prints it, so it mustn't imitate a heading.
+    name = " ".join(params.clientInfo.name.split()) if params else ""
+    return name[:80] or "MCP client"
 
 
 def _workflow_lines(workflows: list[dict]) -> list[str]:

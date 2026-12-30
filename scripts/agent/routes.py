@@ -598,7 +598,10 @@ async def notes_promote(request: Request):
         body = await request.json()
     except ValueError:
         return JSONResponse({"error": "invalid JSON body"}, status_code=400)
-    if prompts_store.promote_note(user["nsid"], request.path_params["id"], body.get("text") or "") is None:
+    text = body.get("text") if isinstance(body, dict) else None
+    if not isinstance(text, str):
+        return JSONResponse({"error": "text required"}, status_code=400)
+    if prompts_store.promote_note(user["nsid"], request.path_params["id"], text) is None:
         return JSONResponse(
             {"error": "This note was changed or deleted since you loaded it. Review it again."}, status_code=409)
     return JSONResponse({"ok": True})

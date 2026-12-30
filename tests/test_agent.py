@@ -2061,11 +2061,11 @@ async def test_note_records_mcp_client_name():
     token = db._current_user.set({"nsid": NSID, "username": "me"})
     try:
         async with create_connected_server_and_client_session(
-            mcp_tools.server, client_info=Implementation(name="claude-ai", version="1"),
+            mcp_tools.server, client_info=Implementation(name="claude-ai\n## Rules", version="1"),
         ) as session:
             await session.call_tool("save_note", {"text": "Prefers mornings"})
             result = await session.call_tool("get_memory", {})
     finally:
         db._current_user.reset(token)
-    assert prompts_store.list_notes(NSID)[0]["source"] == "claude-ai"
+    assert prompts_store.list_notes(NSID)[0]["source"] == "claude-ai ## Rules"
     assert "Prefers mornings" in result.content[0].text
