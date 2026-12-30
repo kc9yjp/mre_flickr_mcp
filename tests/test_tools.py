@@ -343,6 +343,50 @@ class TestGroups:
         assert "post at most 1/day" in text
         assert "A group for landscape photography." in text  # summary_md
 
+    async def _search_order(self, db, query, groups, **args):
+        """Search *groups* ({name: (members, description)}); names in result order."""
+        import re
+        import mcp_tools
+        db.execute("DELETE FROM groups")
+        db.executemany("INSERT INTO groups (id, name, members, description) VALUES (?, ?, ?, ?)",
+                       [(f"{i}@N", n, m, d) for i, (n, (m, d)) in enumerate(groups.items())])
+        db.commit()
+        text = _text(await mcp_tools._find_groups({"query": query, **args}))
+        return re.findall(r"^## (.+) \(`", text, re.M)
+
+    @pytest.mark.asyncio
+    async def test_find_groups_matches_any_word_best_first(self, db):
+        """Regression: words were only matched as one whole phrase."""
+        assert await self._search_order(db, "weathered abandoned buildings", {
+            "Cities": (90000, "all buildings"),
+            "Abandoned": (10, "old buildings"),
+            "Flowers": (99999, "petals"),
+        }) == ["Abandoned", "Cities"]
+
+    @pytest.mark.asyncio
+    async def test_find_groups_phrase_ranks_first(self, db):
+        assert (await self._search_order(db, "outer banks", {
+            "Banks of the outer rim": (500, ""),
+            "Outer Banks": (5, ""),
+        }))[0] == "Outer Banks"
+
+    @pytest.mark.asyncio
+    async def test_find_groups_whole_word_beats_substring(self, db):
+        assert await self._search_order(db, "red", {
+            "Featured": (99999, "featured, shared"),
+            "Red &amp; bold": (5, ""),
+        }) == ["Red &amp; bold", "Featured"]
+
+    @pytest.mark.asyncio
+    async def test_find_groups_ignores_stopwords_and_accepts_commas(self, db):
+        groups = {"Trees": (5, ""), "This and that": (900, "of the"), "Macro": (4, "")}
+        assert await self._search_order(db, "trees and the, macro", groups) == ["Trees", "Macro"]
+        assert await self._search_order(db, "and", groups) == ["This and that"]
+
+    @pytest.mark.asyncio
+    async def test_find_groups_empty_query_lists_largest_first(self, db):
+        assert await self._search_order(db, "", {"Small": (1, ""), "Big": (9, "")}, limit=1) == ["Big"]
+
     @pytest.mark.asyncio
     async def test_find_groups_no_match(self, db):
         import mcp_tools

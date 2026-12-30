@@ -2,15 +2,18 @@
 
 import asyncio
 import datetime
+import html
 import json
 import logging
+import math
+import re
 import time
 
 from mcp.types import TextContent, Tool
 
 import flickr_api
 from flickr_api import FlickrAPIError
-from db import get_db, like_pattern, table_empty
+from db import get_db, table_empty
 from text_utils import html_to_text
 
 TOOLS = [
@@ -18,16 +21,16 @@ TOOLS = [
         name="find_groups",
         description=(
             "Search the user's Flickr groups from the local database. Matches keywords against group "
-            "name, description, and AI-generated summary/keywords (see 'sync' with type='groups'). "
-            "If semantic search is enabled on this server, any remaining result slots are filled with "
-            "thematically similar groups that share no keyword with the query, listed after the keyword "
-            "matches under a 'Semantically similar groups' heading — raise limit to leave room for them "
-            "when the keyword matches alone fill the budget."
+            "name, description, saved research, and AI-generated summary/keywords (see 'sync' with "
+            "type='groups'). A group matching any word is returned, best matches first, so later results "
+            "may be loosely related. If semantic search is enabled on this server, some result slots go "
+            "to thematically similar groups that share no keyword with the query, listed last under a "
+            "'Semantically similar groups' heading."
         ),
         inputSchema={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Keyword(s) to search group names, descriptions, and AI-generated keywords. Comma-separate multiple unrelated keywords to OR them together (e.g. 'wildlife, sunset, macro')."},
+                "query": {"type": "string", "description": "Words to look for, separated by spaces or commas (e.g. 'wildlife sunset macro'). Exact phrases rank higher."},
                 "limit": {"type": "integer", "description": "Max results in total, keyword and semantic matches combined (default 25)"},
             },
         },
@@ -304,48 +307,98 @@ _GROUP_COLUMNS = (
 )
 
 
+_SEARCH_COLUMNS = ("description", "ai_keywords", "summary_md", "research_md")  # plus name, weighted higher
+
+# Too common to say anything about a group ("and" alone matches most of them).
+_STOPWORDS = frozenset(
+    "a an and are as at be by for from in is it of on or the to with".split()
+)
+
+
+def _search_variants(text: str) -> set[str]:
+    """Lowercased forms of *text* to look for: as typed, and with
+    hyphens/underscores as spaces and other punctuation removed."""
+    text = text.strip().lower()
+    normalized = re.sub(r"[^\w\s]", "", re.sub(r"[-_]", " ", text)).strip()
+    return {v for v in (text, normalized) if v}
+
+
+def _match_quality(variants: set[str], text: str) -> float:
+    """1.0 for a whole-word hit, 0.8 at the start of a word (barn → barns),
+    0.1 inside one (red → featured), 0 for none."""
+    best = 0.0
+    for v in variants:
+        if v not in text:
+            continue
+        if re.search(rf"(?<!\w){re.escape(v)}(?!\w)", text):
+            return 1.0
+        best = max(best, 0.8 if re.search(rf"(?<!\w){re.escape(v)}", text) else 0.1)
+    return best
+
+
+def _rank_groups(rows, query: str) -> list:
+    """Groups matching any word of *query*, most relevant first.
+
+    Any one word is enough to match (recall over precision), so ranking does
+    the work of keeping good hits on top: rarer words count for more than ones
+    in half the groups, the name counts for more than other text, and a whole
+    phrase counts extra. An empty query returns everything, largest first.
+    """
+    by_size = sorted(rows, key=lambda r: -(r["members"] or 0))
+    words = {w: _search_variants(w) for w in re.split(r"[\s,]+", query.lower()) if w}
+    words = {w: v for w, v in words.items() if w not in _STOPWORDS} or words
+    if not words:
+        return by_size
+    phrases = [_search_variants(p) for p in query.split(",") if len(p.split()) > 1]
+
+    texts = [
+        (html.unescape(r["name"] or "").lower(),
+         html.unescape("\n".join(r[c] or "" for c in _SEARCH_COLUMNS)).lower())
+        for r in by_size
+    ]
+    scores = [0.0] * len(by_size)
+    for variants in words.values():
+        qualities = [3 * _match_quality(variants, name) + _match_quality(variants, body) for name, body in texts]
+        # Count only word-level hits, so "red" isn't judged common for
+        # appearing inside "featured".
+        hits = sum(q >= 0.8 for q in qualities)
+        weight = math.log(1 + len(by_size) / max(hits, 1))
+        for i, quality in enumerate(qualities):
+            scores[i] += weight * quality
+    for variants in phrases:
+        for i, (name, body) in enumerate(texts):
+            if scores[i]:
+                scores[i] *= 1 + _match_quality(variants, name) + _match_quality(variants, body)
+
+    order = sorted((i for i, score in enumerate(scores) if score), key=lambda i: -scores[i])
+    return [by_size[i] for i in order]
+
+
 async def _find_groups(args):
-    query = args.get("query", "")
+    import vector_search
+
+    query = args.get("query") or ""
     limit = int(args.get("limit", 25))
-    import re as _re
 
-    # Comma-separated terms are OR'd together so multiple unrelated keywords
-    # can be searched in one call (e.g. "wildlife, sunset, macro").
-    terms = [t.strip() for t in query.split(",") if t.strip()]
-    if not terms:
-        terms = [query]
-
-    columns = ("name", "description", "ai_keywords", "summary_md", "research_md")
-    clauses = []
-    params = []
-    for term in terms:
-        # Normalize: replace hyphens/underscores with spaces, strip non-alphanumeric.
-        normalized = _re.sub(r"[-_]", " ", term)
-        normalized = _re.sub(r"[^\w\s]", "", normalized).strip()
-        patterns = {like_pattern(term)}
-        if normalized:
-            patterns.add(like_pattern(normalized))
-        for pat in patterns:
-            for col in columns:
-                clauses.append(f"{col} LIKE ? ESCAPE '\\'")
-                params.append(pat)
-
-    where_sql = " OR ".join(clauses)
+    # Ranked in Python rather than SQL: the table holds one user's joined
+    # groups, so reading it whole is cheap.
     with get_db() as conn:
-        rows = conn.execute(
-            f"SELECT {_GROUP_COLUMNS} FROM groups "
-            f"WHERE {where_sql} "
-            "ORDER BY members DESC LIMIT ?",
-            (*params, limit),
-        ).fetchall()
-        groups_empty = table_empty(conn, "groups") if not rows else False
+        all_rows = conn.execute(f"SELECT {_GROUP_COLUMNS}, ai_keywords FROM groups").fetchall()
+    groups_empty = not all_rows
+    matches = _rank_groups(all_rows, query)
 
     # Optional second retrieval path — off by default, see vector_search.py.
     # Semantic hits are budgeted out of the caller's `limit` rather than added
     # on top of it, so the response never exceeds the size that was asked for.
+    # A fifth of it is held back for them, since matching on any word would
+    # otherwise nearly always fill the whole limit; unused slots go back to
+    # keyword matches.
+    reserved = limit // 5 if query.strip() and vector_search.enabled() else 0
+    rows = matches[:max(limit - reserved, 0)]
     semantic_rows = await _vector_group_matches(
-        query, limit - len(rows), {r["id"] for r in rows}
+        query, limit - len(rows), {r["id"] for r in matches}
     )
+    rows = matches[:max(limit - len(semantic_rows), 0)]
 
     if not rows and not semantic_rows:
         if groups_empty:
@@ -390,10 +443,8 @@ async def _vector_group_matches(query: str, budget: int, exclude_ids: set[str]):
         # only `budget` would see most of them filtered out below and return
         # fewer semantic groups than the budget allows — often none.
         #
-        # (This currently equals `limit`, since budget == limit - len(rows) and
-        # exclude_ids holds exactly those rows' ids. It's written in terms of
-        # the budget because that's the quantity that has to survive the dedup,
-        # and it stays correct if the budgeting rule changes.)
+        # exclude_ids holds every keyword match, including those cut by limit,
+        # so nothing under the semantic heading shares a word with the query.
         hits = await asyncio.to_thread(
             vector_search.search_group_ids, query, budget + len(exclude_ids), nsid, username
         )
