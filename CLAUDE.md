@@ -38,6 +38,20 @@ docker compose build
 docker compose up -d
 ```
 
+To deploy code changes to a running stack, recreate the sidecars along with the
+app:
+
+```bash
+docker compose build flickr-mcp
+docker compose up -d --force-recreate flickr-mcp tailscale cloudflared
+```
+
+`tailscale` and `cloudflared` share `flickr-mcp`'s network namespace, so
+recreating only `flickr-mcp` leaves them attached to the old container: the app
+runs, but its tailnet and Cloudflare addresses stop responding. Omit
+`cloudflared` if you don't use it. Recreating `flickr-mcp` also kills any
+running sync.
+
 The single `flickr-mcp` service starts in SSE/web mode on port 8000. No separate services needed.
 
 ## Frontend (`frontend/`)
