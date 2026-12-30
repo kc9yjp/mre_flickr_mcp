@@ -26,40 +26,29 @@ class TestCancelSync:
     def teardown_method(self):
         sync_tools._active_processes.clear()
 
-    def test_cancels_bare_label(self):
+    def test_cancels_own_sync(self):
         proc = _fake_proc()
-        sync_tools._active_processes["groups"] = proc
-        assert sync_tools.cancel_sync("groups") is True
-        proc.terminate.assert_called_once()
-
-    def test_cancels_matching_per_user_label(self):
-        proc = _fake_proc()
-        sync_tools._active_processes["groups/alice"] = proc
+        sync_tools._active_processes[("alice", "groups")] = proc
         assert sync_tools.cancel_sync("groups", "alice") is True
         proc.terminate.assert_called_once()
 
-    def test_does_not_cancel_a_different_users_label(self):
-        proc = _fake_proc()
-        sync_tools._active_processes["groups/alice"] = proc
+    def test_only_cancels_the_requesting_users_sync(self):
+        alice, bob = _fake_proc(), _fake_proc()
+        sync_tools._active_processes[("alice", "groups")] = alice
         assert sync_tools.cancel_sync("groups", "bob") is False
-        proc.terminate.assert_not_called()
+        sync_tools._active_processes[("bob", "groups")] = bob
+        assert sync_tools.cancel_sync("groups", "bob") is True
+        bob.terminate.assert_called_once()
+        alice.terminate.assert_not_called()
 
-    def test_bare_label_cancelled_regardless_of_requesting_user(self):
-        """Mirrors the primary trigger path (web._start_sync), which never
-        suffixes labels with a username — see cancel_sync's docstring."""
-        proc = _fake_proc()
-        sync_tools._active_processes["groups"] = proc
-        assert sync_tools.cancel_sync("groups", "anyone") is True
-        proc.terminate.assert_called_once()
-
-    def test_no_matching_label_returns_false(self):
-        sync_tools._active_processes["photos"] = _fake_proc()
-        assert sync_tools.cancel_sync("groups") is False
+    def test_other_sync_type_returns_false(self):
+        sync_tools._active_processes[("alice", "photos")] = _fake_proc()
+        assert sync_tools.cancel_sync("groups", "alice") is False
 
     def test_already_exited_process_is_not_terminated(self):
         proc = _fake_proc(returncode=0)
-        sync_tools._active_processes["groups"] = proc
-        assert sync_tools.cancel_sync("groups") is False
+        sync_tools._active_processes[("alice", "groups")] = proc
+        assert sync_tools.cancel_sync("groups", "alice") is False
         proc.terminate.assert_not_called()
 
 
@@ -103,10 +92,35 @@ class TestRunSyncScriptProgress:
         assert rc == 0
         # Cleaned up once the subprocess exits — a poller that checked
         # _sync_progress after this point would correctly see "not running".
-        assert "groups" not in sync_tools._active_syncs
-        assert "groups" not in sync_tools._sync_phase
-        assert "groups" not in sync_tools._sync_progress
-        assert "groups" not in sync_tools._active_processes
+        assert not sync_tools._active_syncs
+        assert not sync_tools._sync_phase
+        assert not sync_tools._sync_progress
+        assert not sync_tools._active_processes
+
+    @pytest.mark.asyncio
+    async def test_two_users_syncing_same_type_are_tracked_separately(self, tmp_path):
+        script = tmp_path / "fake_sync.py"
+        script.write_text("import time; time.sleep(30)")
+        with patch.object(sync_tools, "get_db_for_user", side_effect=RuntimeError("no db")):
+            tasks = {
+                u: asyncio.create_task(sync_tools._run_sync_script(str(script), "groups", username=u))
+                for u in ("alice", "bob")
+            }
+            try:
+                for _ in range(500):
+                    if len(sync_tools._active_processes) == 2:
+                        break
+                    await asyncio.sleep(0.01)
+                assert set(sync_tools._active_syncs) == {("alice", "groups"), ("bob", "groups")}
+
+                assert sync_tools.cancel_sync("groups", "alice") is True
+                assert await tasks["alice"] != 0
+                assert set(sync_tools._active_syncs) == {("bob", "groups")}
+                assert not tasks["bob"].done()
+            finally:
+                for u in tasks:
+                    sync_tools.cancel_sync("groups", u)
+                await asyncio.gather(*tasks.values())
 
 
 class TestBackgroundQueues:

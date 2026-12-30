@@ -7,6 +7,7 @@ from unittest.mock import patch
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
@@ -156,3 +157,27 @@ def test_regen_key_rotates_api_key(tmp_path):
     saved_key = new_creds.get("mcp_api_key", "")
     assert saved_key and saved_key != old_key
     assert web._api_key_registry.get(saved_key) == "12345@N00"
+
+
+def test_security_headers_on_success_and_csrf_rejection(tmp_path):
+    web = _load_web_with_log_dir(str(tmp_path))
+    app = Starlette(
+        routes=[
+            Route("/ok", endpoint=lambda r: PlainTextResponse("ok")),
+            Route("/logout", endpoint=web.route_logout, methods=["POST"]),
+        ],
+        middleware=[
+            Middleware(web.SecurityHeadersMiddleware),
+            Middleware(SessionMiddleware, secret_key=SECRET),
+            Middleware(web.CSRFMiddleware),
+        ],
+    )
+
+    with TestClient(app) as client:
+        responses = [client.get("/ok"), client.post("/logout", data={})]
+
+    assert [r.status_code for r in responses] == [200, 403]
+    for r in responses:
+        assert r.headers["X-Content-Type-Options"] == "nosniff"
+        assert r.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+        assert r.headers["Content-Security-Policy"] == "frame-ancestors 'none'"

@@ -33,6 +33,7 @@ import uuid
 import anyio
 import requests
 from starlette.applications import Starlette
+from starlette.datastructures import MutableHeaders
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -50,7 +51,7 @@ from flickr_api import (
 from mcp_tools import (
     SYNC_SCRIPT, _active_syncs, _background_group_refresh, _background_queues,
     _background_refresh, _get_user_lock, _run_sync_script,
-    _sync_phase, _sync_progress, cancel_sync, server,
+    _sync_phase, _sync_progress, _sync_user, cancel_sync, server,
 )
 import oauth2
 
@@ -370,13 +371,13 @@ async def _trigger_full_sync(username: str, user_nsid: str, user_args: list[str]
     if lock.locked():
         return
     async with lock:
-        await _run_sync_script(SYNC_SCRIPT, f"photos/{username}", extra_args=user_args, username=username, nsid=user_nsid)
+        await _run_sync_script(SYNC_SCRIPT, "photos", extra_args=user_args, username=username, nsid=user_nsid)
         await asyncio.gather(
-            _run_sync_script(os.path.join(scripts_dir, "sync_contacts.py"), f"contacts/{username}", extra_args=user_args, username=username, nsid=user_nsid),
-            _run_sync_script(os.path.join(scripts_dir, "sync_groups.py"),   f"groups/{username}",   extra_args=user_args, username=username, nsid=user_nsid),
-            _run_sync_script(os.path.join(scripts_dir, "sync_albums.py"),   f"albums/{username}",   extra_args=user_args, username=username, nsid=user_nsid),
+            _run_sync_script(os.path.join(scripts_dir, "sync_contacts.py"), "contacts", extra_args=user_args, username=username, nsid=user_nsid),
+            _run_sync_script(os.path.join(scripts_dir, "sync_groups.py"),   "groups",   extra_args=user_args, username=username, nsid=user_nsid),
+            _run_sync_script(os.path.join(scripts_dir, "sync_albums.py"),   "albums",   extra_args=user_args, username=username, nsid=user_nsid),
         )
-        await _run_sync_script(os.path.join(scripts_dir, "sync_engagement.py"), f"engagement/{username}", extra_args=user_args, username=username, nsid=user_nsid)
+        await _run_sync_script(os.path.join(scripts_dir, "sync_engagement.py"), "engagement", extra_args=user_args, username=username, nsid=user_nsid)
 
 
 _SYNC_TABLE_MAP = {
@@ -420,13 +421,11 @@ def _build_sync_rows(db_username: str, nsid: str | None = None) -> list[dict]:
     except Exception as e:
         logging.warning("Could not load sync log for %s: %s", db_username, e)
 
-    active_types = {label.split("/")[0] for label in _active_syncs}
-    active_phases = {label.split("/")[0]: phase for label, phase in _sync_phase.items()}
-    active_progress = {label.split("/")[0]: prog for label, prog in _sync_progress.items()}
-
     rows = []
+    sync_user = _sync_user(db_username)
     for r in raw_rows:
         stype = r["type"]
+        key = (sync_user, stype)
         last_ts = r["last"]
         # Mirror the background refresh logic: stable random threshold seeded by last_ts.
         user_threshold = random.Random(int(last_ts)).uniform(MIN_REFRESH_INTERVAL, REFRESH_INTERVAL) if last_ts else REFRESH_INTERVAL
@@ -435,7 +434,7 @@ def _build_sync_rows(db_username: str, nsid: str | None = None) -> list[dict]:
         # ETA for the AI group-summary phase: derived from the actual observed
         # pace (elapsed time / groups done so far) rather than the configured
         # throttle alone, so it also reflects real LLM response latency.
-        prog = active_progress.get(stype)
+        prog = _sync_progress.get(key)
         done = total = eta_seconds = None
         if prog and prog.get("total"):
             done, total = prog["done"], prog["total"]
@@ -448,8 +447,8 @@ def _build_sync_rows(db_username: str, nsid: str | None = None) -> list[dict]:
             "last": last_ts,
             "duration": _fmt_dur(r["duration_seconds"]),
             "next": next_ts,
-            "running": stype in active_types,
-            "phase": active_phases.get(stype),
+            "running": key in _active_syncs,
+            "phase": _sync_phase.get(key),
             "total": totals.get(stype),
             "pending_summary": pending_summaries if stype == "groups" else None,
             "progress_done": done,
@@ -466,8 +465,12 @@ def _start_sync(sync_type: str, username: str, user_nsid: str, *, full: bool = F
     another sync is already running for this user.  Shared by the sync-page
     form route and the JSON API.
     """
+    if not (username or "").strip() or not (user_nsid or "").strip():
+        logging.warning("_start_sync: refused %s with missing identity (username=%r nsid=%r)", sync_type, username, user_nsid)
+        return False
+
     scripts_dir = os.path.dirname(SYNC_SCRIPT)
-    user_args   = ["--nsid", user_nsid, "--username", username] if user_nsid else []
+    user_args   = ["--nsid", user_nsid, "--username", username]
 
     script_map = {
         "photos":   SYNC_SCRIPT,
@@ -479,7 +482,7 @@ def _start_sync(sync_type: str, username: str, user_nsid: str, *, full: bool = F
     if sync_type not in script_map and sync_type not in ("all", "backfill"):
         return False
 
-    lock = _get_user_lock(username or "_single_user")
+    lock = _get_user_lock(username)
     if lock.locked():
         return False
 
@@ -493,14 +496,14 @@ def _start_sync(sync_type: str, username: str, user_nsid: str, *, full: bool = F
         async with lock:
             if sync_type == "all":
                 for label, path in script_map.items():
-                    extra = photo_args if label == "photos" else (user_args or None)
-                    await _run_sync_script(path, label, extra_args=extra or None, username=username or None, nsid=user_nsid or None)
+                    extra = photo_args if label == "photos" else user_args
+                    await _run_sync_script(path, label, extra_args=extra, username=username, nsid=user_nsid)
             elif is_backfill:
-                await _run_sync_script(SYNC_SCRIPT, "photos", extra_args=photo_args or None, username=username or None, nsid=user_nsid or None)
+                await _run_sync_script(SYNC_SCRIPT, "photos", extra_args=photo_args, username=username, nsid=user_nsid)
             else:
-                extra = photo_args if sync_type == "photos" else (user_args or None)
+                extra = photo_args if sync_type == "photos" else user_args
                 await _run_sync_script(script_map[sync_type], sync_type,
-                                       extra_args=extra or None, username=username or None, nsid=user_nsid or None)
+                                       extra_args=extra, username=username, nsid=user_nsid)
 
     asyncio.create_task(_run())
     return True
@@ -683,6 +686,39 @@ class StaticCacheMiddleware(BaseHTTPMiddleware):
         return response
 
 
+class SecurityHeadersMiddleware:
+    """Add browser security headers to every HTTP response.
+
+    Plain ASGI rather than ``BaseHTTPMiddleware`` so SSE streams pass through
+    untouched. The CSP only blocks framing; restricting content sources would
+    need to allow every Flickr image host (live/farmN.staticflickr.com,
+    www.flickr.com).
+    """
+
+    HEADERS = {
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Content-Security-Policy": "frame-ancestors 'none'",
+    }
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for name, value in self.HEADERS.items():
+                    headers.setdefault(name, value)
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
 async def main_sse():
     """Start the MCP SSE server with the Starlette web application.
 
@@ -701,6 +737,7 @@ async def main_sse():
 
     sse = SseServerTransport("/messages/")
     middleware = [
+        Middleware(SecurityHeadersMiddleware),  # outermost, so rejections get headers too
         Middleware(
             SessionMiddleware,
             secret_key=SESSION_SECRET_KEY,

@@ -62,8 +62,8 @@ def test_no_eta_before_first_group_completes(user_db):
     """Phase has flipped to "model" but no "Summary i/n" line has been
     parsed yet — _sync_progress has no entry for the label in this window."""
     import mcp_tools
-    mcp_tools._active_syncs["groups"] = time.time()
-    mcp_tools._sync_phase["groups"] = "model"
+    mcp_tools._active_syncs[(USERNAME, "groups")] = time.time()
+    mcp_tools._sync_phase[(USERNAME, "groups")] = "model"
 
     import web
     row = _groups_row(web._build_sync_rows(USERNAME))
@@ -76,9 +76,9 @@ def test_no_eta_before_first_group_completes(user_db):
 def test_eta_computed_from_observed_pace(user_db):
     import mcp_tools
     started = time.time() - 10  # 2 groups done in ~10s -> ~5s/group
-    mcp_tools._active_syncs["groups"] = started
-    mcp_tools._sync_phase["groups"] = "model"
-    mcp_tools._sync_progress["groups"] = {"done": 2, "total": 8, "started": started}
+    mcp_tools._active_syncs[(USERNAME, "groups")] = started
+    mcp_tools._sync_phase[(USERNAME, "groups")] = "model"
+    mcp_tools._sync_progress[(USERNAME, "groups")] = {"done": 2, "total": 8, "started": started}
 
     import web
     row = _groups_row(web._build_sync_rows(USERNAME))
@@ -92,10 +92,24 @@ def test_eta_computed_from_observed_pace(user_db):
 def test_eta_zero_when_all_groups_done(user_db):
     import mcp_tools
     started = time.time() - 10
-    mcp_tools._active_syncs["groups"] = started
-    mcp_tools._sync_phase["groups"] = "model"
-    mcp_tools._sync_progress["groups"] = {"done": 5, "total": 5, "started": started}
+    mcp_tools._active_syncs[(USERNAME, "groups")] = started
+    mcp_tools._sync_phase[(USERNAME, "groups")] = "model"
+    mcp_tools._sync_progress[(USERNAME, "groups")] = {"done": 5, "total": 5, "started": started}
 
     import web
     row = _groups_row(web._build_sync_rows(USERNAME))
     assert row["eta_seconds"] == 0
+
+
+def test_other_users_sync_is_not_shown(user_db):
+    import mcp_tools
+    key = ("someone-else", "groups")
+    mcp_tools._active_syncs[key] = time.time()
+    mcp_tools._sync_phase[key] = "model"
+    mcp_tools._sync_progress[key] = {"done": 1, "total": 2, "started": time.time()}
+
+    import web
+    row = _groups_row(web._build_sync_rows(USERNAME))
+    assert row["running"] is False
+    assert row["phase"] is None
+    assert row["progress_total"] is None
