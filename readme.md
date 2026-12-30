@@ -243,9 +243,11 @@ See [`playwright/README.md`](playwright/README.md) for details.
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — technical deep dive: server layout, multi-user model, data layer, sync pipeline, MCP tool dispatch, and the Workbench SPA/chat agent
 - [TOOLS.md](TOOLS.md) — full catalog of all MCP tools
+- [FLICKR_API.md](FLICKR_API.md) — Flickr API methods: what we call, where, and what is not implemented
 - [WORKBENCH.md](WORKBENCH.md) / [MODEL_CONFIG.md](MODEL_CONFIG.md) — Workbench build log and LLM settings reference
 - [VECTOR_SEARCH.md](VECTOR_SEARCH.md) — optional group semantic search: setup, configuration, and troubleshooting
 - [RELEASING.md](RELEASING.md) — how to tag a release and what the Docker Hub publish workflow does
+- [TODO.md](TODO.md) — planned features
 - [Docker Hub](https://hub.docker.com/repositories/ejwettstein)
 - [Flickr API docs](https://www.flickr.com/services/api/)
 - [Model Context Protocol](https://modelcontextprotocol.io/)

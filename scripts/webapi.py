@@ -680,7 +680,7 @@ async def api_group_info(request: Request):
 
     token = _ctx.set(user)
     try:
-        data = flickr_api._api_get("flickr.groups.getInfo", {"group_id": group_id})
+        data = flickr_api._api_get("flickr.groups.getInfo", {"group_id": group_id}, fresh=True)
     except flickr_api.FlickrAPIError as e:
         status = 404 if e.code == 1 else 502
         return JSONResponse({"error": e.flickr_message}, status_code=status)
@@ -689,23 +689,13 @@ async def api_group_info(request: Request):
     finally:
         _ctx.reset(token)
 
+    from tools.groups import group_info_payload
+
     group = data.get("group", {})
     with get_db_for_user(user["username"], user["nsid"]) as conn:
-        joined = conn.execute(
-            "SELECT user_note FROM groups WHERE id = ?", (group_id,)
-        ).fetchone()
+        payload = group_info_payload(conn, group_id, group)
 
-    return JSONResponse({
-        "id":          group_id,
-        "name":        flickr_api.field(group.get("name"), ""),
-        "description": flickr_api.field(group.get("description"), ""),
-        "rules":       flickr_api.field(group.get("rules"), ""),
-        "members":     int(flickr_api.field(group.get("members"), 0) or 0),
-        "pool_count":  int(flickr_api.field(group.get("pool_count"), 0) or 0),
-        "url":         f"https://www.flickr.com/groups/{group_id}/",
-        "joined":      joined is not None,
-        "your_note":   joined["user_note"] if joined else None,
-    })
+    return JSONResponse(payload)
 
 
 async def api_group_search(request: Request):

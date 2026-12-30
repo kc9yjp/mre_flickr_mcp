@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS groups (
     description TEXT, user_note TEXT, needs_summary INTEGER DEFAULT 1,
     summary_md TEXT, is_milestone INTEGER DEFAULT 0,
     fave_min INTEGER, view_min INTEGER, open_subject INTEGER,
-    ai_keywords TEXT, summary_generated_at INTEGER
+    ai_keywords TEXT, summary_generated_at INTEGER,
+    research_md TEXT, research_updated_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS albums (
     id TEXT PRIMARY KEY, title TEXT, description TEXT,
@@ -120,7 +121,7 @@ def mem_db(tmp_path) -> str:
         ("album1", "My Album", "An album", "photo1", 1, 50, now),
     )
     conn.execute(
-        "INSERT INTO groups VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO groups (id, name, members, pool_count, synced_at, description, user_note, needs_summary, summary_md, is_milestone, fave_min, view_min, open_subject, ai_keywords, summary_generated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         ("group1@N00", "Landscape Lovers", 500, 1000, now, "Landscape photography",
          "", 0, "A group for landscape photography.", 0, None, None, None,
          "landscape nature scenery", now),

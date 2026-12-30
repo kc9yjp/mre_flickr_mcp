@@ -24,7 +24,8 @@ def _groups_db() -> sqlite3.Connection:
             synced_at INTEGER, description TEXT, user_note TEXT,
             needs_summary INTEGER DEFAULT 1, summary_md TEXT,
             is_milestone INTEGER DEFAULT 0, fave_min INTEGER, view_min INTEGER,
-            open_subject INTEGER, ai_keywords TEXT, summary_generated_at INTEGER
+            open_subject INTEGER, ai_keywords TEXT, summary_generated_at INTEGER,
+            research_md TEXT, research_updated_at INTEGER
         )
     """)
     conn.execute("CREATE TABLE photo_groups (photo_id TEXT, group_id TEXT, PRIMARY KEY (photo_id, group_id))")
@@ -183,6 +184,57 @@ class TestBuildGroupSummaryPrompt:
         assert "- No watermarks" in prompt
 
 
+class TestSyncGroupsSafety:
+    def _sync(self, conn, groups):
+        with (
+            patch("flickr_sync.flickr_api._load_credentials", return_value=FAKE_CREDS),
+            patch("flickr_sync.api_get", return_value={"groups": {"group": groups, "pages": 1}}),
+        ):
+            flickr_sync.sync_groups(conn)
+
+    def test_empty_response_does_not_wipe_groups(self):
+        conn = _groups_db()
+        _insert_group(conn, "1@N", "Keep Me")
+        self._sync(conn, [])
+        assert _group_row(conn, "1@N") is not None
+
+    def test_group_added_during_fetch_is_not_treated_as_left(self):
+        conn = _groups_db()
+        _insert_group(conn, "1@N", "Just Joined")
+        conn.execute("UPDATE groups SET synced_at = strftime('%s','now') + 5")
+        self._sync(conn, [{"nsid": "2@N", "name": "Other"}])
+        assert _group_row(conn, "1@N") is not None
+
+    def test_every_page_is_fetched(self):
+        conn = _groups_db()
+        _insert_group(conn, "2@N", "Second Page")
+
+        def fake_get(method, extra, fresh=False):
+            return {"groups": {"group": [{"nsid": f"{extra['page']}@N", "name": "x"}], "pages": 2}}
+
+        with (
+            patch("flickr_sync.flickr_api._load_credentials", return_value=FAKE_CREDS),
+            patch("flickr_sync.api_get", fake_get),
+        ):
+            assert flickr_sync.sync_groups(conn) == 2
+        assert _group_row(conn, "2@N") is not None
+
+    def test_sync_keeps_research(self):
+        conn = _groups_db()
+        _insert_group(conn, "1@N", "Old Name")
+        conn.execute("UPDATE groups SET research_md='findings'")
+        self._sync(conn, [{"nsid": "1@N", "name": "New Name"}])
+        assert _group_row(conn, "1@N")["research_md"] == "findings"
+
+    def test_research_reaches_prompt(self):
+        from agent import prompts_store
+        with patch.object(prompts_store, "get_prompt_by_code", return_value={"text": "[{group_user_note}]"}):
+            build = flickr_sync._build_group_summary_prompt
+            assert build("u", "n", "", "", "") == "[(none)]"
+            text = build("u", "n", "", "my note", "3 per day")
+        assert "my note" in text and "3 per day" in text
+
+
 class TestSyncGroupSummaries:
     def _fake_cfg(self):
         return {"base_url": "http://fake/v1", "model": "test-model", "api_mode": "chat_completions"}
@@ -217,6 +269,80 @@ class TestSyncGroupSummaries:
         assert row["open_subject"] == 0
         assert "milestone" in row["ai_keywords"]
         assert row["summary_generated_at"]
+
+    def _run_capturing(self, reject_with=None, groups=1):
+        """Sync flagged groups, returning (updated, cfg of each request)."""
+        conn = _groups_db()
+        for i in range(groups):
+            _insert_group(conn, f"{i}@N", f"Group {i}", needs_summary=1)
+        from agent import llm, settings, prompts_store
+        seen = []
+
+        async def fake_stream(cfg, messages, client=None):
+            seen.append(cfg)
+            if reject_with and cfg.get("reasoning_effort"):
+                raise llm.LLMError(reject_with)
+            yield {"type": "message", "content": json.dumps({"summary": "x", "keywords": []})}
+
+        with (
+            patch.object(settings, "resolve_sync_cfg",
+                         return_value={**self._fake_cfg(), "sync_throttle_seconds": 0}),
+            patch.object(llm, "stream_chat", fake_stream),
+            patch.object(prompts_store, "get_prompt_by_code", return_value=None),
+        ):
+            return flickr_sync.sync_group_summaries(conn, "user@N00"), seen
+
+    def test_correction_made_during_sync_is_kept(self):
+        conn = _groups_db()
+        _insert_group(conn, "1@N", "Group One", needs_summary=1)
+        from agent import llm, settings, prompts_store
+
+        async def fake_stream(cfg, messages, client=None):
+            conn.execute("UPDATE groups SET summary_md='corrected', needs_summary=0")
+            yield {"type": "message", "content": json.dumps({"summary": "model text", "keywords": []})}
+
+        with (
+            patch.object(settings, "resolve_sync_cfg", return_value=self._fake_cfg()),
+            patch.object(llm, "stream_chat", fake_stream),
+            patch.object(prompts_store, "get_prompt_by_code", return_value=None),
+        ):
+            flickr_sync.sync_group_summaries(conn, "user@N00")
+        assert _group_row(conn, "1@N")["summary_md"] == "corrected"
+
+    def test_research_saved_during_sync_requests_another_summary(self):
+        conn = _groups_db()
+        _insert_group(conn, "1@N", "Group One", needs_summary=1)
+        from agent import llm, settings, prompts_store
+
+        async def fake_stream(cfg, messages, client=None):
+            conn.execute("UPDATE groups SET research_md='new findings'")
+            yield {"type": "message", "content": json.dumps({"summary": "model text", "keywords": []})}
+
+        with (
+            patch.object(settings, "resolve_sync_cfg", return_value=self._fake_cfg()),
+            patch.object(llm, "stream_chat", fake_stream),
+            patch.object(prompts_store, "get_prompt_by_code", return_value=None),
+        ):
+            flickr_sync.sync_group_summaries(conn, "user@N00")
+        row = _group_row(conn, "1@N")
+        assert (row["summary_md"], row["needs_summary"]) == ("model text", 1)
+
+    def test_disables_thinking(self):
+        updated, seen = self._run_capturing()
+        assert updated == 1
+        assert [c.get("reasoning_effort") for c in seen] == ["none"]
+
+    def test_retries_without_reasoning_param_when_provider_rejects_it(self):
+        updated, seen = self._run_capturing(
+            "LLM API returned 400: Unsupported parameter: 'reasoning_effort'", groups=2)
+        assert updated == 2
+        # The rejection is remembered, so the second group isn't asked twice.
+        assert [c.get("reasoning_effort") for c in seen] == ["none", None, None]
+
+    def test_unrelated_llm_error_is_not_retried(self):
+        updated, seen = self._run_capturing("LLM API returned 400: Failed to load model")
+        assert updated == 0
+        assert len(seen) == 1
 
     def test_throttles_between_successive_groups(self):
         """Regression: pacing must apply between groups (not before the first,

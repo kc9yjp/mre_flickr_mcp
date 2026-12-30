@@ -162,7 +162,7 @@ Each user's `flickr.db` (schema created by `flickr_sync.py:init_db`):
 | `contact_engagement` | Per-contact faves + comments on your photos |
 | `do_not_unfollow` | Unfollow-candidate whitelist |
 | `never_follow` | Follow-candidate exclusion list |
-| `groups` | Joined groups: name, members, pool_count, description, user_note, needs_summary, summary_md, is_milestone, fave_min, view_min, open_subject, ai_keywords, summary_generated_at |
+| `groups` | Joined groups: name, members, pool_count, description, user_note, needs_summary, summary_md, is_milestone, fave_min, view_min, open_subject, ai_keywords, summary_generated_at, research_md, research_updated_at |
 | `albums` | Photosets: title, description, primary photo, counts |
 | `photo_groups` | Junction table: which of your photos are in which groups |
 | `sync_log` | History of sync runs: type, mode, photos fetched, duration |
@@ -205,8 +205,12 @@ by the server:
   every 10 minutes whether each registered user is due. Each user gets a
   stable random threshold between 2h and 12h (seeded by their last sync
   timestamp, so it doesn't jitter between checks); anyone past 12h always
-  refreshes. On every wake it also flushes any due items in the group-add
-  queue (see below), independent of whether a full sync is due.
+  refreshes.
+- **`_background_queues`** — a separate task that runs due scheduled publishes
+  and group adds (see below) every minute. It doesn't take the sync lock, so
+  an hours-long sync can't delay a scheduled publish; the flush functions
+  commit after each item so they never hold the write lock across a Flickr
+  call, and take a per-user `flush_lock` so an item is never sent twice.
 - Triggered from three places with identical shape: the `sync` MCP tool,
   the JSON API (`POST /api/sync/{type}`), and the background loop.
 
@@ -215,7 +219,7 @@ daily per-group posting limit, or the caller can deliberately schedule a
 future add (`queue=true`, `retry_at=morning`, `days_offset=2` for
 drip-posting). Either way the attempt lands in this table with a
 `retry_after` timestamp; `_flush_group_queue` (in `tools/groups.py`) is
-called from the background loop, from `get_group_queue`, and from the
+called from `_background_queues`, from `get_group_queue`, and from the
 Workbench Group Queue page's "Post now" / "Post due now" actions, and posts
 anything whose retry window has passed.
 Moderated groups answer with code 6/7 ("added to / already in the pending
@@ -232,7 +236,7 @@ Photo Viewer and Publish Queue page go through the same helpers,
 sending absolute UTC instants picked in the browser's time zone.
 `set_visibility(is_public=true)` drops any waiting entry for that photo so a
 later flush can't reset its date again. `_flush_publish_queue` (in
-`tools/publish_queue.py`) runs from the same places — the background loop,
+`tools/publish_queue.py`) runs from the same places — `_background_queues`,
 `get_publish_queue`, and the Publish Queue page's "Publish now" — and for each due photo first resets its
 date posted to one minute before now (`flickr.photos.setDates`), then makes
 it public (`flickr.photos.setPerms`). Flickr orders photostreams and
@@ -259,7 +263,9 @@ DB and sets `needs_summary=1` whenever a group is **new**, **renamed**, or
 its **description changed** — Flickr exposes no last-modified marker for
 group info, so every joined group's description is re-fetched and compared
 each sync to catch this. Editing a group's `user_note` via the
-`set_group_note` tool also sets `needs_summary=1` directly. Phase two
+`set_group_note` tool, or saving `research_md` via `update_group`, also sets
+`needs_summary=1` directly; correcting the generated fields via `update_group`
+clears it, so sync doesn't overwrite the correction. Phase two
 (`sync_group_summaries()`) then calls the flagged groups' summaries through
 the user's configured LLM (`resolve_sync_cfg()` — see
 [MODEL_CONFIG.md](MODEL_CONFIG.md#sync-jobs-model-selection)), paced by
@@ -267,6 +273,14 @@ the user's configured LLM (`resolve_sync_cfg()` — see
 `summary_md`, `is_milestone`, `fave_min`, `view_min`, `open_subject`, and
 `ai_keywords` from the group's name/description/user_note and the editable
 `group-summary` prompt (`agent/prompts_store.py`).
+
+**Group membership** can change on Flickr's website at any time, so it isn't
+left to the full sync: `_background_group_refresh()` (`tools/sync.py`) re-reads
+just the joined-groups list every 30 minutes, even while a full sync is
+running, and `get_group_info`/`join_group`/`update_group` correct a single
+group from the live `is_member` flag (`_reconcile_group` in `tools/groups.py`).
+These reads pass `fresh=True` to `_api_get` to skip its 5-minute cache: a stale
+answer here would delete a group's note and research.
 
 **Group vectors** (`vector_search.py`, optional): when
 `WORKBENCH_VECTOR_SEARCH_ENABLED` is on, `sync_groups.py` runs a third phase

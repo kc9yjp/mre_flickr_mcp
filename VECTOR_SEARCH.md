@@ -13,7 +13,7 @@ vector store, no embedding calls, no extra dependency in the image, and
 
 ## The problem it solves
 
-`find_groups` searches the local SQLite group cache with SQL `LIKE` over each
+`find_groups` searches the local SQLite group cache for the query's words in each
 group's name, description, AI summary, and keywords. That misses groups whose
 text is thematically right but shares no literal word with the query:
 
@@ -286,11 +286,13 @@ reset.
 `find_groups` runs both retrieval paths and merges:
 
 ```
-1. SQL LIKE search over name/description/summary/keywords   (unchanged)
+1. Keyword search over name/description/summary/keywords/research: any
+   word matches, most relevant first (`_rank_groups`)
 2. [if enabled]
      - Embed the query
-     - Budget: semantic hits get whatever is left of `limit` after the
-       keyword rows, so the response never exceeds the requested size
+     - Budget: a fifth of `limit` is reserved for semantic hits, plus
+       whatever the keyword rows leave unused. Reserved slots that go
+       unfilled return to keyword rows; the total never exceeds `limit`
      - Ask Chroma for (budget + keyword hits) neighbours, since the keyword
        matches are usually also the nearest vectors and get filtered below
      - Drop anything the keyword search already returned
@@ -305,11 +307,9 @@ full quota of "matches" regardless of relevance. The `1.0` default (cosine
 distance) drops anything with no positive correlation to the query at all;
 tighten it if your embedding model still surfaces noise.
 
-Because the budget is what's left of `limit`, a query whose keyword matches
-already fill `limit` returns no semantic section at all — the caller got the
-number of groups it asked for, all of them literal matches. Raise `limit` to
-leave room for semantic hits; that trade-off is stated in the `find_groups`
-tool description so the calling model can act on it.
+The reservation exists because a group matching any one word counts as a
+keyword match, so a multi-word query would otherwise nearly always fill `limit`
+and hide the semantic section. With `limit` below 5 nothing is reserved.
 
 ### Failure behaviour
 

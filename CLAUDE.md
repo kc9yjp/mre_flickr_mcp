@@ -38,6 +38,20 @@ docker compose build
 docker compose up -d
 ```
 
+To deploy code changes to a running stack, recreate the sidecars along with the
+app:
+
+```bash
+docker compose build flickr-mcp
+docker compose up -d --force-recreate flickr-mcp tailscale cloudflared
+```
+
+`tailscale` and `cloudflared` share `flickr-mcp`'s network namespace, so
+recreating only `flickr-mcp` leaves them attached to the old container: the app
+runs, but its tailnet and Cloudflare addresses stop responding. Omit
+`cloudflared` if you don't use it. Recreating `flickr-mcp` also kills any
+running sync.
+
 The single `flickr-mcp` service starts in SSE/web mode on port 8000. No separate services needed.
 
 ## Frontend (`frontend/`)
@@ -127,7 +141,7 @@ never_follow      — contact_id, reason, added_at (excluded from follow suggest
 groups            — id, name, members, pool_count, synced_at, description,
                     user_note, needs_summary, summary_md, is_milestone,
                     fave_min, view_min, open_subject, ai_keywords,
-                    summary_generated_at
+                    summary_generated_at, research_md, research_updated_at
 albums            — id, title, description, primary_photo_id, count_photos, count_views, synced_at
 photo_groups      — photo_id, group_id (which of your photos are in each group)
 sync_log          — type, mode, photos_fetched, synced_at
@@ -139,7 +153,7 @@ keeper_list       — photo_id, note (photos flagged as worth keeping despite we
 
 ## MCP Tools
 
-76 tools across `scripts/tools/{photos,albums,groups,contacts,galleries,publish_queue,sync}.py`.
+83 tools across `scripts/tools/{photos,albums,groups,contacts,galleries,publish_queue,memory,sync}.py`.
 See **[TOOLS.md](TOOLS.md)** for the full catalog with parameters — kept
 there rather than duplicated here so there's one place to update when tools
 change. A few worth knowing up front:
@@ -150,6 +164,10 @@ change. A few worth knowing up front:
 - `find_albums` / `find_groups` — keyword search over the local cache,
   favoring recall (see "Key Implementation Details" below); `find_groups`
   also gains an optional semantic path when `WORKBENCH_VECTOR_SEARCH_ENABLED=true`.
+- `get_memory` / `get_workflow` / `save_note` — share the Workbench's Standing
+  memory and workflow prompts with MCP agents. Agents can only write notes,
+  never rules, because they read untrusted text (comments, group
+  descriptions); keep it that way when adding memory tools.
 - `sync` — trigger an incremental (or full/backfill) sync from within MCP.
 
 ## Key Implementation Details
@@ -160,9 +178,9 @@ change. A few worth knowing up front:
 - Web UI routes live inside `main_sse()` alongside the MCP SSE endpoint
 - OAuth login uses a full browser redirect flow: `/login/start` → Flickr → `/oauth/callback`
 - Schema changes must be added to the migrations list in `init_db()` — never use `ALTER TABLE` directly
-- Groups sync sets `groups.needs_summary=1` whenever a group is new, renamed, has a changed description, or gets a `set_group_note` edit — the next `sync --type=groups` regenerates its AI summary (see ARCHITECTURE.md's "Group AI summary")
+- Groups sync sets `groups.needs_summary=1` whenever a group is new, renamed, has a changed description, or gets a `set_group_note` or research-only `update_group` edit — the next `sync --type=groups` regenerates its AI summary (see ARCHITECTURE.md's "Group AI summary")
 - **Group semantic search is strictly opt-in.** Everything in `scripts/vector_search.py` is gated behind `vector_search.enabled()` (`WORKBENCH_VECTOR_SEARCH_ENABLED`, default `false`), `chromadb` is imported lazily inside `get_collection()` so it stays an optional dependency (`requirements-vector.txt`), and no failure there may propagate: an unreachable embedding endpoint or vector store is logged and skipped, leaving groups keyword-searchable as before. Vector state (including the change-detection fingerprint) lives entirely in Chroma, not in `flickr.db` — there is deliberately no migration for it. Backfill after first enabling with `python scripts/sync_groups.py --rebuild-vectors`.
-- **Search tools should favor recall over precision.** Split the query into individual words/terms and OR them across all relevant text columns (e.g. title and description) rather than requiring the whole phrase to match one column — a missed match is worse than a few extra results the caller can filter mentally. See `_find_albums` in `scripts/tools/albums.py` and `_find_groups` in `scripts/tools/groups.py` for the pattern.
+- **Search tools should favor recall over precision.** Split the query into individual words/terms and OR them across all relevant text columns (e.g. title and description) rather than requiring the whole phrase to match one column — a missed match is worse than a few extra results the caller can filter mentally. See `_find_albums` in `scripts/tools/albums.py` for the pattern, and `_rank_groups` in `scripts/tools/groups.py` for ranking results when common words would otherwise bury the good matches.
 
 ## Skills (Claude Code slash commands)
 

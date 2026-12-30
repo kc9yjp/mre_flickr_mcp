@@ -56,6 +56,13 @@ CREATE TABLE IF NOT EXISTS prompt_variables (
     resolved_by TEXT NOT NULL DEFAULT 'server',
     builtin     INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS agent_notes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    text       TEXT NOT NULL,
+    source     TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 """
 
 # Schema migrations — each is a (check_sql, alter_sql) pair, applied on every
@@ -605,19 +612,91 @@ def reset_all_prompts(nsid: str, include_user_memory: bool = False) -> list[dict
     return list_prompts(nsid)
 
 
+def _append_user_memory(conn: sqlite3.Connection, guidance: str) -> str:
+    row = conn.execute(
+        "SELECT id, text FROM prompts WHERE code = 'user-memory'"
+    ).fetchone()
+    existing = (row["text"] or "").strip() if row else ""
+    updated = (existing + "\n" + guidance).strip() if existing else guidance
+    conn.execute(
+        "UPDATE prompts SET text = ?, updated_at = ? WHERE id = ?",
+        (updated, int(time.time()), row["id"]),
+    )
+    return updated
+
+
 def append_user_memory(nsid: str, guidance: str) -> str:
     """Append guidance to the user-memory prompt's text. Returns the new text."""
     with _prompts_db(nsid) as conn:
-        row = conn.execute(
-            "SELECT id, text FROM prompts WHERE code = 'user-memory'"
-        ).fetchone()
-        existing = (row["text"] or "").strip() if row else ""
-        updated = (existing + "\n" + guidance).strip() if existing else guidance
-        conn.execute(
-            "UPDATE prompts SET text = ?, updated_at = ? WHERE id = ?",
-            (updated, int(time.time()), row["id"]),
-        )
-    return updated
+        return _append_user_memory(conn, guidance)
+
+
+# ── Agent notes ───────────────────────────────────────────────────────────
+#
+# Saved by MCP agents (tools/memory.py) without the user's approval, so they
+# are never injected as instructions the way user-memory is. Only the user,
+# in the Workbench, can turn one into a rule (promote_note).
+
+MAX_NOTE_CHARS = 2000
+MAX_NOTES = 200
+
+
+def _clean_note(text: str) -> str:
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("the text is empty.")
+    if len(text) > MAX_NOTE_CHARS:
+        raise ValueError(f"the text is over {MAX_NOTE_CHARS} characters; shorten it.")
+    return text
+
+
+def list_notes(nsid: str) -> list[dict]:
+    with _prompts_db(nsid) as conn:
+        rows = conn.execute("SELECT * FROM agent_notes ORDER BY updated_at DESC, id DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_note(nsid: str, text: str, source: str) -> dict:
+    """Save a note. An exact duplicate returns the existing one. Raises ValueError if rejected."""
+    text = _clean_note(text)
+    now = int(time.time())
+    with _prompts_db(nsid) as conn:
+        row = conn.execute("SELECT * FROM agent_notes WHERE text = ?", (text,)).fetchone()
+        if row is None:
+            if conn.execute("SELECT COUNT(*) FROM agent_notes").fetchone()[0] >= MAX_NOTES:
+                raise ValueError(f"there are already {MAX_NOTES} notes; merge or delete some first.")
+            note_id = conn.execute(
+                "INSERT INTO agent_notes (text, source, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (text, source, now, now),
+            ).lastrowid
+            row = conn.execute("SELECT * FROM agent_notes WHERE id = ?", (note_id,)).fetchone()
+        return dict(row)
+
+
+def update_note(nsid: str, note_id: int, text: str, source: str) -> bool:
+    text = _clean_note(text)
+    with _prompts_db(nsid) as conn:
+        return conn.execute(
+            "UPDATE agent_notes SET text = ?, source = ?, updated_at = ? WHERE id = ?",
+            (text, source, int(time.time()), note_id),
+        ).rowcount > 0
+
+
+def delete_note(nsid: str, note_id: int) -> bool:
+    with _prompts_db(nsid) as conn:
+        return conn.execute("DELETE FROM agent_notes WHERE id = ?", (note_id,)).rowcount > 0
+
+
+def promote_note(nsid: str, note_id: int, text: str) -> str | None:
+    """Move a note into the user's standing memory. Returns the new memory text.
+
+    *text* is what the user saw when approving. Returns None if the note is
+    gone or an agent has changed it since, so nothing unseen becomes a rule.
+    """
+    with _prompts_db(nsid) as conn:
+        if not conn.execute("DELETE FROM agent_notes WHERE id = ? AND text = ?", (note_id, text)).rowcount:
+            return None
+        return _append_user_memory(conn, text)
 
 
 # ── Variables ─────────────────────────────────────────────────────────────

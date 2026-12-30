@@ -20,7 +20,7 @@ from mcp.types import TextContent, Tool
 import flickr_api
 from flickr_api import FlickrAPIError
 from db import get_db
-from tools.groups import _NAMED_TIMES, _RETRY_TZ, _parse_retry_time
+from tools.groups import _NAMED_TIMES, _RETRY_TZ, _parse_retry_time, flush_lock
 from tools.photos import _set_perms
 
 _WHEN_HELP = (
@@ -202,6 +202,11 @@ def _flush_publish_queue(conn, force: bool = False, item_id: int | None = None) 
     of the date reset alone doesn't block the publish — it's recorded as a
     note.
     """
+    with flush_lock(conn, "publishes"):
+        return _flush_publish_queue_locked(conn, force, item_id)
+
+
+def _flush_publish_queue_locked(conn, force: bool, item_id: int | None) -> list[dict]:
     now = int(time.time())
     sql = "SELECT id, photo_id FROM pending_publishes WHERE status='waiting'"
     if item_id is not None:
@@ -213,12 +218,16 @@ def _flush_publish_queue(conn, force: bool = False, item_id: int | None = None) 
 
     flushed = []
     for row in rows:
+        # Save finished work before each Flickr call: syncs may be writing to
+        # this database, so the write lock must not be held across one.
+        conn.commit()
         photo_id = row["photo_id"]
         date_posted = now - _DATE_POSTED_LEAD_SECONDS
         note = None
         try:
             flickr_api._api_post("flickr.photos.setDates", {"photo_id": photo_id, "date_posted": str(date_posted)})
             conn.execute("UPDATE photos SET date_uploaded=? WHERE id=?", (date_posted, photo_id))
+            conn.commit()
         except FlickrAPIError as e:
             logging.warning("publish queue: Flickr rejected resetting date posted for photo %s: %s",
                             photo_id, e.flickr_message)
@@ -250,6 +259,7 @@ def _flush_publish_queue(conn, force: bool = False, item_id: int | None = None) 
             (note, now, row["id"]),
         )
         flushed.append({"photo_id": photo_id, "result": "success" if not note else f"success ({note})"})
+    conn.commit()
     return flushed
 
 

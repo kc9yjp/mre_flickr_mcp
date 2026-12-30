@@ -461,6 +461,17 @@ function registerRoutes() {
     return sseResponse(events);
   });
 
+  let agentNotes = [
+    { id: 1, text: "Prefers short, two-sentence photo descriptions.", source: "claude-ai", created_at: 1798600000, updated_at: 1798600000 },
+    { id: 2, text: "Usually reviews photos in the evening, one at a time.", source: "Workbench chat", created_at: 1798500000, updated_at: 1798500000 },
+  ];
+  on("GET", "/api/notes", () => json({ notes: agentNotes }));
+  for (const action of ["delete", "promote"]) {
+    on("POST", `/api/notes/:id/${action}`, (m) => {
+      agentNotes = agentNotes.filter((n) => String(n.id) !== m[1]);
+      return json({ ok: true });
+    });
+  }
   on("GET", "/api/prompts", () => json(promptsData()));
   on("POST", "/api/prompts", (_m, _p, body) => {
     const id = "p" + (PROMPTS.length + 1);

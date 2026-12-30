@@ -37,10 +37,10 @@ load_env = flickr_api._load_env
 load_credentials = flickr_api._load_credentials
 
 
-def api_get(method, extra=None):
+def api_get(method, extra=None, fresh=False):
     """Thin wrapper: translate RuntimeError from flickr_api into sys.exit(1) for script use."""
     try:
-        return flickr_api._api_get(method, extra)
+        return flickr_api._api_get(method, extra, fresh=fresh)
     except RuntimeError as e:
         print(f"API error: {e}", file=sys.stderr)
         sys.exit(1)
@@ -118,6 +118,10 @@ _MIGRATIONS = [
     """UPDATE pending_group_adds
        SET status = 'success', error_msg = 'Already in this group''s pool.'
        WHERE status = 'error' AND error_msg LIKE '%already in pool%'""",
+    # Findings an AI client saves via the update_group tool. Never written by
+    # sync; fed into the AI summary and search.
+    "ALTER TABLE groups ADD COLUMN research_md TEXT",
+    "ALTER TABLE groups ADD COLUMN research_updated_at INTEGER",
 ]
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -436,7 +440,7 @@ def fetch_backfill(user_nsid, conn):
 #      thresholds (min faves/views), and search keywords/synonyms.
 
 
-def sync_groups(conn):
+def sync_groups(conn, log=print):
     """Sync the joined-groups list from Flickr, detecting new/renamed/left groups.
 
     Compares the fetched group list against the local DB: new groups are
@@ -444,6 +448,10 @@ def sync_groups(conn):
     pool_count refreshed, and groups the user has left are deleted (cascading
     their photo_groups rows). A renamed group is flagged needs_summary=1 so
     phase two regenerates its AI summary.
+
+    One Flickr call (~10s), so the server also runs this on its own between
+    full syncs — see tools/groups.refresh_group_list. *log* receives the
+    progress lines.
     """
     creds = flickr_api._load_credentials()
     synced_at = int(time.time())
@@ -451,15 +459,21 @@ def sync_groups(conn):
     fetched: dict[str, dict] = {}
     page, pages = 1, 1
     while page <= pages:
+        # Flickr returns every group at once unless per_page is sent; the loop
+        # is a safeguard, since a missing page would look like left groups.
         data = api_get("flickr.people.getGroups", {
-            "user_id": creds["user_nsid"],
-        })
+            "user_id": creds["user_nsid"], "page": str(page),
+        }, fresh=True)
         for g in data["groups"]["group"]:
             fetched[g["nsid"]] = g
         pages = int(data["groups"].get("pages", 1))
         page += 1
 
-    existing = {row[0]: row[1] for row in conn.execute("SELECT id, name FROM groups")}
+    rows = conn.execute("SELECT id, name, synced_at FROM groups").fetchall()
+    existing = {row[0]: row[1] for row in rows}
+    # Rows written after the fetch began (e.g. join_group running meanwhile)
+    # may be missing from it, so they must not be mistaken for left groups.
+    deletable = {row[0] for row in rows if (row[2] or 0) <= synced_at}
 
     new_count = renamed_count = 0
     for gid, g in fetched.items():
@@ -482,13 +496,18 @@ def sync_groups(conn):
             if renamed:
                 renamed_count += 1
 
-    left_ids = [gid for gid in existing if gid not in fetched]
+    left_ids = [gid for gid in existing if gid in deletable and gid not in fetched]
+    if left_ids and not fetched:
+        # Far likelier a bad response than leaving every group at once, and
+        # deleting would lose notes and research that can't be re-synced.
+        log(f"  Warning: Flickr returned no groups; keeping the {len(left_ids)} in the local database.")
+        left_ids = []
     for gid in left_ids:
         conn.execute("DELETE FROM photo_groups WHERE group_id=?", (gid,))
         conn.execute("DELETE FROM groups WHERE id=?", (gid,))
 
     conn.commit()
-    print(f"  {len(fetched)} groups synced ({new_count} new, {renamed_count} renamed, {len(left_ids)} left).")
+    log(f"  {len(fetched)} groups synced ({new_count} new, {renamed_count} renamed, {len(left_ids)} left).")
     return len(fetched)
 
 
@@ -531,13 +550,17 @@ def _parse_group_summary_json(text: str) -> dict:
     return json.loads(text)
 
 
-def _build_group_summary_prompt(nsid: str, name: str, description: str, user_note: str) -> str:
+def _build_group_summary_prompt(nsid: str, name: str, description: str, user_note: str,
+                                research: str = "") -> str:
     """Fill the user-editable group-summary prompt template (see
     agent.prompts_store) with this group's own name/description/note.
 
     Uses ``.replace()`` on literal ``{token}`` placeholders rather than
     ``str.format()`` — a group description is freeform text that may itself
     contain stray ``{``/``}`` characters, which would break ``.format()``.
+
+    Saved research rides along in the note's slot, so prompts users have
+    already customised pick it up without needing a new placeholder.
     """
     from agent.prompts_store import GROUP_SUMMARY_PROMPT_DEFAULT, get_prompt_by_code
     from text_utils import html_to_text
@@ -546,12 +569,46 @@ def _build_group_summary_prompt(nsid: str, name: str, description: str, user_not
     template = prompt["text"] if prompt else GROUP_SUMMARY_PROMPT_DEFAULT
 
     desc_text = html_to_text(description or "", limit=3000)
+    note = (user_note or "").strip()
+    if (research or "").strip():
+        note = f"{note}\n\nResearch notes on this group:\n{research.strip()}".strip()
     return (
         template
         .replace("{group_name}", name or "")
         .replace("{group_description}", desc_text or "(no description provided)")
-        .replace("{group_user_note}", (user_note or "").strip() or "(none)")
+        .replace("{group_user_note}", note or "(none)")
     )
+
+
+async def _summary_completion(stream, cfg: dict, messages: list[dict], client,
+                              no_reasoning_param: set) -> str:
+    """Run one summary request with model thinking turned off.
+
+    Summaries are simple extraction; a local reasoning model can otherwise
+    think for minutes per group, or spend its whole token budget before
+    answering. Providers that reject the parameter get one retry without it,
+    and are remembered in *no_reasoning_param* so later groups skip it.
+    """
+    from agent import llm
+
+    async def run(request_cfg):
+        content = ""
+        async for event in stream(request_cfg, messages, client=client):
+            if event["type"] == "message":
+                content = event["content"]
+        return content
+
+    provider = (cfg.get("base_url"), cfg.get("model"), cfg.get("api_mode"))
+    if provider in no_reasoning_param:
+        return await run(cfg)
+    try:
+        return await run({**cfg, "reasoning_effort": "none"})
+    except llm.LLMError as e:
+        if "returned 4" not in str(e) or "reasoning" not in str(e).lower():
+            raise
+        print(f"  Provider rejected reasoning_effort=none, continuing without it: {e}")
+        no_reasoning_param.add(provider)
+        return await run(cfg)
 
 
 async def _sync_group_summaries_async(conn, nsid: str, rows) -> int:
@@ -561,8 +618,9 @@ async def _sync_group_summaries_async(conn, nsid: str, rows) -> int:
 
     total = len(rows)
     updated = 0
+    no_reasoning_param: set = set()
     async with httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=15.0)) as client:
-        for i, (group_id, name, description, user_note) in enumerate(rows):
+        for i, (group_id, name, description, user_note, research) in enumerate(rows):
             # Re-resolved every iteration (instead of once up front) so a
             # model/connection/throttle change made on the Sync page while
             # this loop is running takes effect on the very next group,
@@ -583,22 +641,25 @@ async def _sync_group_summaries_async(conn, nsid: str, rows) -> int:
             # One-time call, no tools, no history: each group gets a fresh
             # session containing only the (editable) prompt + this group's
             # own table data — nothing else.
-            prompt = _build_group_summary_prompt(nsid, name, description, user_note)
+            prompt = _build_group_summary_prompt(nsid, name, description, user_note, research)
             messages = [{"role": "user", "content": prompt}]
             try:
-                content = ""
-                async for event in stream(cfg, messages, client=client):
-                    if event["type"] == "message":
-                        content = event["content"]
+                content = await _summary_completion(stream, cfg, messages, client, no_reasoning_param)
                 result = _parse_group_summary_json(content)
             except Exception as e:
                 print(f"  Warning: summary generation failed for group {group_id} ({name}): {e}")
             else:
                 keywords = result.get("keywords") or []
+                # needs_summary=1: update_group clears it when a client corrects
+                # the summary, possibly while this loop is running. It stays set
+                # if the prompt's inputs changed meanwhile, so the next sync
+                # redoes the summary with them.
                 conn.execute("""
                     UPDATE groups SET summary_md=?, is_milestone=?, fave_min=?, view_min=?,
-                        open_subject=?, ai_keywords=?, needs_summary=0, summary_generated_at=?
-                    WHERE id=?
+                        open_subject=?, ai_keywords=?, summary_generated_at=?,
+                        needs_summary = NOT (name IS ? AND description IS ?
+                                             AND user_note IS ? AND research_md IS ?)
+                    WHERE id=? AND needs_summary=1
                 """, (
                     result.get("summary", ""),
                     int(bool(result.get("is_milestone"))),
@@ -607,6 +668,7 @@ async def _sync_group_summaries_async(conn, nsid: str, rows) -> int:
                     None if result.get("open_subject") is None else int(bool(result.get("open_subject"))),
                     " ".join(str(k) for k in keywords),
                     int(time.time()),
+                    name, description, user_note, research,
                     group_id,
                 ))
                 conn.commit()
@@ -621,9 +683,9 @@ async def _sync_group_summaries_async(conn, nsid: str, rows) -> int:
 def sync_group_summaries(conn, nsid: str) -> int:
     """Generate AI summaries (rules, milestone thresholds, open-subject
     flag, keywords) for groups flagged needs_summary=1 by the earlier
-    DB-update phase, or by a user_note edit via set_group_note."""
+    DB-update phase, or by set_group_note / update_group edits."""
     rows = conn.execute(
-        "SELECT id, name, description, user_note FROM groups WHERE needs_summary=1"
+        "SELECT id, name, description, user_note, research_md FROM groups WHERE needs_summary=1"
     ).fetchall()
     if not rows:
         print("  No groups need a summary refresh.")

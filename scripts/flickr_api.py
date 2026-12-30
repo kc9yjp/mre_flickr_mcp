@@ -330,7 +330,7 @@ def _api_call(verb: str, method: str, params_factory) -> dict:
         return data
 
 
-def _api_get(method, extra=None):
+def _api_get(method, extra=None, fresh=False):
     """Perform a signed OAuth GET against the Flickr REST API.
 
     Credentials are loaded via ``_load_credentials()`` which resolves the active
@@ -340,13 +340,15 @@ def _api_get(method, extra=None):
 
     Results are cached per-user for ``CACHE_TTL`` seconds (default 5 minutes);
     a matching ``_api_post()`` write purges the relevant cache entries.
+    *fresh* skips the cached copy, for data that changes outside this server
+    and that a stale answer would get wrong, such as group membership.
     """
     api_key, api_secret = _load_env()
     creds = _load_credentials()
     nsid = creds.get("user_nsid", "")
 
     key = _cache_key(nsid, method, extra)
-    cached = _cache_get(key)
+    cached = None if fresh else _cache_get(key)
     if cached is not None:
         return cached
 

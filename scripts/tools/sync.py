@@ -29,6 +29,8 @@ SYNC_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fl
 MIN_REFRESH_INTERVAL = 7200   # 2 hours — earliest a user can be re-synced
 REFRESH_INTERVAL = 43200      # 12 hours — hard maximum; always refresh by this point
 REFRESH_CHECK_INTERVAL = 600  # 10 minutes — how often the loop wakes to check
+QUEUE_CHECK_INTERVAL = 60     # 1 minute — how often due publishes / group adds are run
+GROUP_REFRESH_INTERVAL = 1800  # 30 minutes — joined-groups list only, see _background_group_refresh
 
 _user_locks: dict[str, asyncio.Lock] = {}  # username -> per-user sync lock
 _active_syncs: dict[str, float] = {}       # label -> start timestamp
@@ -221,8 +223,8 @@ def _flush_queue_for_user(user: dict, flush=None) -> list[dict]:
     """Flush a due queue for one user with their context set.
 
     Timed queue items (add_to_group queue=true / rate-limit retries,
-    schedule_publish) have no other executor; the background loop calls this
-    on every wake so scheduled work happens without waiting for the next
+    schedule_publish) have no other executor; ``_background_queues`` calls
+    this on every wake so scheduled work happens without waiting for the next
     interactive tool call. *flush* defaults to the group-add queue.
     """
     if flush is None:
@@ -233,6 +235,79 @@ def _flush_queue_for_user(user: dict, flush=None) -> list[dict]:
             return flush(conn)
     finally:
         db._current_user.reset(token)
+
+
+async def _background_queues():
+    """Run each user's due scheduled publishes and group adds.
+
+    A separate task from ``_background_refresh`` because that loop awaits
+    whole syncs, which take hours — scheduled publishes used to go out that
+    late. Runs alongside syncs, so the flush functions must commit after each
+    item rather than hold the database write lock across Flickr calls.
+    """
+    from tools.publish_queue import _flush_publish_queue
+    while True:
+        try:
+            for user in _all_known_users():
+                username = user["username"]
+                if not os.path.exists(db_file(username)):
+                    continue
+                # Publishes first: they're the ones with an audience waiting.
+                try:
+                    for r in await asyncio.to_thread(_flush_queue_for_user, user, _flush_publish_queue):
+                        logging.info("Publish queue: %s photo %s: %s", username, r["photo_id"], r["result"])
+                except Exception:
+                    logging.exception("Publish queue flush failed for %s", username)
+                try:
+                    for r in await asyncio.to_thread(_flush_queue_for_user, user):
+                        logging.info(
+                            "Group-add queue: %s photo %s -> group %s: %s",
+                            username, r["photo_id"], r["group_id"], r["result"],
+                        )
+                except Exception:
+                    logging.exception("Group-add queue flush failed for %s", username)
+        except Exception:
+            logging.exception("Background queue error")
+        await asyncio.sleep(QUEUE_CHECK_INTERVAL)
+
+
+def _refresh_groups_for_user(user: dict):
+    from tools.groups import refresh_group_list
+    token = db._current_user.set(user)
+    try:
+        with get_db_for_user(user["username"], user["nsid"]) as conn:
+            return refresh_group_list(conn)
+    finally:
+        db._current_user.reset(token)
+
+
+async def _background_group_refresh():
+    """Keep each user's joined-groups list current between full syncs.
+
+    A separate task from ``_background_refresh`` because that loop is tied up
+    for hours during a full sync, while users join groups on Flickr's website
+    at any time. Skips a user whose full groups sync is running, since it
+    does the same work.
+    """
+    while True:
+        await asyncio.sleep(GROUP_REFRESH_INTERVAL)
+        try:
+            users = _all_known_users()
+        except Exception:
+            logging.exception("Group list refresh: could not list users")
+            continue
+        for user in users:
+            username = user["username"]
+            if not os.path.exists(db_file(username)):
+                continue
+            if "groups" in _active_syncs or f"groups/{username}" in _active_syncs:
+                continue
+            try:
+                added, removed = await asyncio.to_thread(_refresh_groups_for_user, user)
+                if added or removed:
+                    logging.info("Group list refresh for %s: added %s, removed %s", username, added, removed)
+            except Exception as e:
+                logging.warning("Group list refresh failed for %s: %s", username, e)
 
 
 async def _background_refresh():
@@ -254,23 +329,6 @@ async def _background_refresh():
                 nsid = user["nsid"]
                 username = user["username"]
                 upath = db_file(username)
-                if os.path.exists(upath):
-                    try:
-                        flushed = await asyncio.to_thread(_flush_queue_for_user, user)
-                        for r in flushed:
-                            logging.info(
-                                "Group-add queue: %s photo %s -> group %s: %s",
-                                username, r["photo_id"], r["group_id"], r["result"],
-                            )
-                    except Exception:
-                        logging.exception("Group-add queue flush failed for %s", username)
-                    try:
-                        from tools.publish_queue import _flush_publish_queue
-                        flushed = await asyncio.to_thread(_flush_queue_for_user, user, _flush_publish_queue)
-                        for r in flushed:
-                            logging.info("Publish queue: %s photo %s: %s", username, r["photo_id"], r["result"])
-                    except Exception:
-                        logging.exception("Publish queue flush failed for %s", username)
                 if not os.path.exists(upath):
                     last_sync = 0
                 else:

@@ -86,7 +86,7 @@ def _groups_db() -> sqlite3.Connection:
     conn.execute("""
         CREATE TABLE groups (
             id TEXT PRIMARY KEY, name TEXT, members INTEGER, pool_count INTEGER,
-            synced_at INTEGER, description TEXT, user_note TEXT,
+            synced_at INTEGER, description TEXT, user_note TEXT, research_md TEXT,
             needs_summary INTEGER DEFAULT 0, summary_md TEXT,
             is_milestone INTEGER DEFAULT 0, fave_min INTEGER, view_min INTEGER,
             open_subject INTEGER, ai_keywords TEXT, summary_generated_at INTEGER
@@ -609,6 +609,22 @@ class TestFindGroupsIntegration:
 
         assert "Landscape Lovers" in text
         assert "Fleeting Light" not in text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("hits, keyword_count", [([("group2@N00", 0.2)], 4), ([], 5)])
+    async def test_slot_reserved_for_semantic_hits(self, groups_db_file, monkeypatch, enabled_env, hits, keyword_count):
+        """Keyword matches can't crowd out semantic ones, but get unused slots."""
+        import mcp_tools
+        from db import get_db
+        with get_db() as conn:
+            conn.executemany("INSERT INTO groups (id, name, members) VALUES (?, ?, 1)",
+                             [(f"k{i}@N", f"Zebra {i}") for i in range(9)])
+        monkeypatch.setattr(vector_search, "search_group_ids", lambda q, n, nsid, username: hits)
+
+        text = _text(await mcp_tools._find_groups({"query": "zebra", "limit": 5}))
+
+        assert text.count("## Zebra") == keyword_count
+        assert ("Fleeting Light" in text) is bool(hits)
 
     @pytest.mark.asyncio
     async def test_no_vector_query_when_budget_is_used_up(self, groups_db_file, monkeypatch, enabled_env):

@@ -299,6 +299,14 @@ export interface PromptVariable {
   builtin: boolean;
 }
 
+export interface AgentNote {
+  id: number;
+  text: string;
+  source: string;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface PromptsData {
   categories: PromptCategory[];
   prompts: Prompt[];

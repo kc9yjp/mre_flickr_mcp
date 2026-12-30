@@ -7,7 +7,7 @@
 // an editor, click again (or Save/Reset) to collapse it.
 
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { Prompt, PromptCategory, PromptVariable, PromptsData, getJSON, postJSON } from "../api";
+import { AgentNote, Prompt, PromptCategory, PromptVariable, PromptsData, getJSON, postJSON } from "../api";
 import * as bus from "../bus";
 
 // Where a category's prompts show up as workflow buttons — mirrors the
@@ -121,6 +121,7 @@ interface PromptDraft {
 
 export function PromptsSection() {
   const [data, setData] = useState<PromptsData | null>(null);
+  const [notes, setNotes] = useState<AgentNote[]>([]);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
@@ -144,7 +145,12 @@ export function PromptsSection() {
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
 
-  useEffect(() => { load(); }, []);
+  const loadNotes = () =>
+    getJSON<{ notes: AgentNote[] }>("/api/notes")
+      .then((d) => setNotes(d.notes))
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+
+  useEffect(() => { load(); loadNotes(); }, []);
 
   const flash = (msg: string) => {
     setStatus(msg);
@@ -254,6 +260,36 @@ export function PromptsSection() {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
+  };
+
+  const deleteNote = async (note: AgentNote) => {
+    if (!window.confirm("Delete this note?")) return;
+    try {
+      await postJSON(`/api/notes/${note.id}/delete`, {});
+      flash("Note deleted.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    await loadNotes();
+  };
+
+  const promoteNote = async (note: AgentNote) => {
+    try {
+      // The text is sent back so the server can refuse if an agent changed
+      // the note after it was shown here.
+      await postJSON(`/api/notes/${note.id}/promote`, { text: note.text });
+      // If Standing memory is open for editing, add the rule to the draft
+      // too — saving the older draft would otherwise drop it.
+      const memory = data?.prompts.find((p) => p.code === "user-memory");
+      if (memory && drafts[memory.id]) {
+        setDraftField(memory.id, { text: `${drafts[memory.id].text.trim()}\n${note.text}`.trim() });
+      }
+      flash("Added to Standing memory.");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    await loadNotes();
   };
 
   const createPrompt = async (e: FormEvent) => {
@@ -386,6 +422,36 @@ export function PromptsSection() {
             if (file) importMarkdown(file);
           }}
         />
+      </div>
+
+      <div className="prompt-group">
+        <div>
+          <div className="prompt-group-title-row">
+            <span className="prompt-group-name">Agent notes</span>
+            <span className="prompt-group-placement">→ shared with every connected agent</span>
+          </div>
+          <div className="prompt-group-desc">
+            Saved by agents as background information. Make one a rule to add it to Standing memory, which
+            every agent is told to follow.
+          </div>
+        </div>
+        <div className="prompt-list">
+          {notes.length === 0 && <p className="hint">No notes yet.</p>}
+          {notes.map((n) => (
+            <div key={n.id} className="llm-model-card agent-note">
+              <div className="agent-note-text">{n.text}</div>
+              <div className="prompt-card-desc">
+                {n.source} · {new Date(n.updated_at * 1000).toLocaleDateString()}
+              </div>
+              <div className="llm-row-end">
+                <button type="button" className="btn-danger-sm" onClick={() => deleteNote(n)}>Delete</button>
+                <button type="button" className="btn-sm btn-filled" onClick={() => promoteNote(n)}>
+                  Make it a rule
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
 
       {data.categories.map((cat: PromptCategory) => {

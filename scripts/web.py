@@ -48,7 +48,8 @@ from flickr_api import (
     _load_env, _oauth_params, _sign,
 )
 from mcp_tools import (
-    SYNC_SCRIPT, _active_syncs, _background_refresh, _get_user_lock, _run_sync_script,
+    SYNC_SCRIPT, _active_syncs, _background_group_refresh, _background_queues,
+    _background_refresh, _get_user_lock, _run_sync_script,
     _sync_phase, _sync_progress, cancel_sync, server,
 )
 import oauth2
@@ -737,5 +738,7 @@ async def main_sse():
     uv_server = uvicorn.Server(config)
 
     asyncio.create_task(_background_refresh())
+    asyncio.create_task(_background_queues())
+    asyncio.create_task(_background_group_refresh())
     logging.info("SSE ready on port %d", MCP_PORT)
     await uv_server.serve()
