@@ -169,6 +169,9 @@ data/
 .env
 docker-compose.yml
 
+# Notes, issues and security scans for this deployment (see CONTRIBUTING.md)
+DEPLOYMENT*.md
+
 # Playwright
 playwright/node_modules/
 playwright/test-results/

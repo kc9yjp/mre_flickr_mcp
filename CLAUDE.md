@@ -13,6 +13,19 @@ A Flickr MCP (Model Context Protocol) server. The server always runs in SSE/web 
 - `scripts/vector_search.py` — optional semantic group search (Chroma + `/v1/embeddings`), off by default
 - `frontend/` — the workbench's React/TypeScript UI (Chat, Photo Browser, Session Stats, etc.), built to `frontend/dist` and served by `flickr_mcp.py`
 
+## Issue Tracking
+
+Bugs, fixes and planned features live in GitHub Issues
+(`gh issue list`), not in a to-do file or `TODO` comments. See
+[CONTRIBUTING.md](CONTRIBUTING.md). Put `Fixes #N` in the pull request that
+resolves an issue. The repo is public, so keep credentials and personal data
+out of issues.
+
+GitHub is for application issues only. Anything about this particular
+installation (network, certificates, Cloudflare or Tailscale settings) goes in
+the local, git-ignored `DEPLOYMENT.md`. Never commit `DEPLOYMENT*.md` or copy its
+contents to GitHub.
+
 ## Local Development
 
 ```bash

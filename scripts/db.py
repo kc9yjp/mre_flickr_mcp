@@ -1,12 +1,3 @@
-# TODO: migrate in-code constants to the settings table.  Each entry in
-# SETTINGS_DEFAULTS defines the key, human-readable label, description, and
-# default value.  Tool code should call get_setting(conn, key) instead of
-# hard-coded literals.  The /settings web page already reads and writes these
-# rows; the remaining work is wiring the reads into the affected modules:
-#   - scripts/tools/groups.py: _RETRY_TZ, default retry time in _parse_retry_time()
-#   - scripts/tools/sync.py:   REFRESH_INTERVAL
-#   - scripts/flickr_api.py:   HTTP_TIMEOUT, _API_MAX_RETRIES
-
 """SQLite database access — single-user and multi-user aware.
 
 In multi-user mode, ``_current_user`` (a ContextVar) is set per SSE connection
@@ -26,6 +17,8 @@ from contextlib import contextmanager
 # ---------------------------------------------------------------------------
 # Settings registry
 # ---------------------------------------------------------------------------
+# Each SETTINGS_DEFAULTS entry defines a key's label, description and default.
+# The Workbench saves these values, but tool code doesn't read them yet (#40).
 
 def _detect_system_tz() -> str:
     """Return the IANA timezone name from the container/host environment.

@@ -703,7 +703,7 @@ async def _refresh_groups(args):
     return [TextContent(type="text", text="\n".join(lines))]
 
 
-# TODO: read _RETRY_TZ from DB settings key "group_queue_retry_tz" (see db.SETTINGS_DEFAULTS)
+# Ignores the "group_queue_retry_tz" setting for now (#40).
 _RETRY_TZ = "America/Chicago"
 
 _NAMED_TIMES: dict[str, tuple[int, int]] = {
@@ -736,7 +736,7 @@ def _parse_retry_time(retry_at: str | None, days_offset: int = 0) -> int:
     unrecognised strings.
     """
     if retry_at is None:
-        # TODO: read default from DB settings key "group_queue_default_retry" (see db.SETTINGS_DEFAULTS)
+        # Ignores the "group_queue_default_retry" setting for now (#40).
         return _parse_retry_time("17:00", days_offset)
 
     from zoneinfo import ZoneInfo
