@@ -122,6 +122,8 @@ async def stream_chat(
     }
     if cfg.get("max_tokens"):
         payload["max_tokens"] = int(cfg["max_tokens"])
+    if cfg.get("reasoning_effort"):  # set by background sync only, see flickr_sync
+        payload["reasoning_effort"] = cfg["reasoning_effort"]
     if tools:
         payload["tools"] = tools
     _add_sampling_params(payload, cfg)
@@ -350,6 +352,8 @@ async def stream_responses(
     }
     if cfg.get("max_tokens"):
         payload["max_output_tokens"] = int(cfg["max_tokens"])
+    if cfg.get("reasoning_effort"):  # set by background sync only, see flickr_sync
+        payload["reasoning"] = {"effort": cfg["reasoning_effort"]}
     responses_tools = _tools_to_responses(tools)
     if responses_tools:
         payload["tools"] = responses_tools

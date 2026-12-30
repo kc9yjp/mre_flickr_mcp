@@ -218,6 +218,42 @@ class TestSyncGroupSummaries:
         assert "milestone" in row["ai_keywords"]
         assert row["summary_generated_at"]
 
+    def _run_capturing(self, reject_with=None):
+        """Sync one flagged group, returning (updated, cfg of each request)."""
+        conn = _groups_db()
+        _insert_group(conn, "1@N", "Group One", needs_summary=1)
+        from agent import llm, settings, prompts_store
+        seen = []
+
+        async def fake_stream(cfg, messages, client=None):
+            seen.append(cfg)
+            if reject_with and cfg.get("reasoning_effort"):
+                raise llm.LLMError(reject_with)
+            yield {"type": "message", "content": json.dumps({"summary": "x", "keywords": []})}
+
+        with (
+            patch.object(settings, "resolve_sync_cfg", return_value=self._fake_cfg()),
+            patch.object(llm, "stream_chat", fake_stream),
+            patch.object(prompts_store, "get_prompt_by_code", return_value=None),
+        ):
+            return flickr_sync.sync_group_summaries(conn, "user@N00"), seen
+
+    def test_disables_thinking(self):
+        updated, seen = self._run_capturing()
+        assert updated == 1
+        assert [c.get("reasoning_effort") for c in seen] == ["none"]
+
+    def test_retries_without_reasoning_param_when_provider_rejects_it(self):
+        updated, seen = self._run_capturing(
+            "LLM API returned 400: Unsupported parameter: 'reasoning_effort'")
+        assert updated == 1
+        assert [c.get("reasoning_effort") for c in seen] == ["none", None]
+
+    def test_unrelated_llm_error_is_not_retried(self):
+        updated, seen = self._run_capturing("LLM API returned 400: Failed to load model")
+        assert updated == 0
+        assert len(seen) == 1
+
     def test_throttles_between_successive_groups(self):
         """Regression: pacing must apply between groups (not before the first,
         not after the last) and use the configured throttle value."""

@@ -554,6 +554,31 @@ def _build_group_summary_prompt(nsid: str, name: str, description: str, user_not
     )
 
 
+async def _summary_completion(stream, cfg: dict, messages: list[dict], client) -> str:
+    """Run one summary request with model thinking turned off.
+
+    Summaries are simple extraction; a local reasoning model can otherwise
+    think for minutes per group, or spend its whole token budget before
+    answering. Providers that reject the parameter get one retry without it.
+    """
+    from agent import llm
+
+    async def run(request_cfg):
+        content = ""
+        async for event in stream(request_cfg, messages, client=client):
+            if event["type"] == "message":
+                content = event["content"]
+        return content
+
+    try:
+        return await run({**cfg, "reasoning_effort": "none"})
+    except llm.LLMError as e:
+        if "returned 4" not in str(e) or "reasoning" not in str(e).lower():
+            raise
+        print(f"  Provider rejected reasoning_effort=none, retrying without it: {e}")
+        return await run(cfg)
+
+
 async def _sync_group_summaries_async(conn, nsid: str, rows) -> int:
     import httpx
     from agent import llm
@@ -586,10 +611,7 @@ async def _sync_group_summaries_async(conn, nsid: str, rows) -> int:
             prompt = _build_group_summary_prompt(nsid, name, description, user_note)
             messages = [{"role": "user", "content": prompt}]
             try:
-                content = ""
-                async for event in stream(cfg, messages, client=client):
-                    if event["type"] == "message":
-                        content = event["content"]
+                content = await _summary_completion(stream, cfg, messages, client)
                 result = _parse_group_summary_json(content)
             except Exception as e:
                 print(f"  Warning: summary generation failed for group {group_id} ({name}): {e}")

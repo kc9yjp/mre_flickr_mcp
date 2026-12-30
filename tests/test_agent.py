@@ -220,6 +220,30 @@ async def test_stream_responses_http_error_raises():
                 pass
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode, key, value", [
+    ("chat_completions", "reasoning_effort", "none"),
+    ("responses", "reasoning", {"effort": "none"}),
+])
+async def test_reasoning_effort_only_sent_when_set(mode, key, value):
+    """Chat configs never set reasoning_effort, so their payload is unchanged."""
+    from agent import llm
+
+    payloads = []
+
+    def handler(request):
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, content=b"data: [DONE]\n\n")
+
+    stream = llm.stream_for_mode(mode)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        for cfg in (CFG, {**CFG, "reasoning_effort": "none"}):
+            async for _ in stream(cfg, [], client=client):
+                pass
+    assert key not in payloads[0]
+    assert payloads[1][key] == value
+
+
 # --- llm stream parsing (Messages / Anthropic API) ---
 
 def _messages_sse_body(events: list[tuple[str, dict]]) -> bytes:
