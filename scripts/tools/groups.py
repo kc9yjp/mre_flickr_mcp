@@ -762,6 +762,9 @@ def _flush_group_queue(conn, force: bool = False, item_id: int | None = None) ->
         ).fetchall()
     flushed = []
     for row in rows:
+        # Save the previous item now: syncs may be writing to this database,
+        # so the write lock must not be held across a Flickr call.
+        conn.commit()
         try:
             flickr_api._api_post("flickr.groups.pools.add",
                                  {"photo_id": row["photo_id"], "group_id": row["group_id"]})
@@ -811,6 +814,7 @@ def _flush_group_queue(conn, force: bool = False, item_id: int | None = None) ->
                 (str(e), now, row["id"]),
             )
             flushed.append({"photo_id": row["photo_id"], "group_id": row["group_id"], "result": f"error: {e}"})
+    conn.commit()
     return flushed
 
 

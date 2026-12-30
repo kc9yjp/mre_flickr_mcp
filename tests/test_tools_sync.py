@@ -1,8 +1,10 @@
 """Tests for scripts/tools/sync.py: cancellation and progress/ETA tracking."""
 
+import asyncio
+import sqlite3
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -105,3 +107,75 @@ class TestRunSyncScriptProgress:
         assert "groups" not in sync_tools._sync_phase
         assert "groups" not in sync_tools._sync_progress
         assert "groups" not in sync_tools._active_processes
+
+
+class TestBackgroundQueues:
+    """Scheduled publishes and group adds must not wait for a running sync."""
+
+    USER = {"nsid": "me@N00", "username": "me"}
+
+    def _db(self, tmp_path):
+        import flickr_sync
+        path = str(tmp_path / "flickr.db")
+        with sqlite3.connect(path) as conn:
+            flickr_sync.init_db(conn)
+            for pid in ("p1", "p2"):
+                conn.execute("INSERT INTO pending_publishes (photo_id, status, publish_after, queued_at) "
+                             "VALUES (?, 'waiting', 1, 1)", (pid,))
+                conn.execute("INSERT INTO pending_group_adds (photo_id, group_id, status, retry_after, queued_at) "
+                             "VALUES (?, 'g@N00', 'waiting', 1, 1)", (pid,))
+        return path
+
+    @pytest.mark.asyncio
+    async def test_runs_while_user_sync_lock_is_held(self, tmp_path):
+        path = self._db(tmp_path)
+        calls = []
+
+        def fake_flush(user, flush=None):
+            calls.append(flush.__name__ if flush else "group_adds")
+            if len(calls) == 1:
+                raise RuntimeError("one queue failing must not stop the other")
+            return []
+
+        with (
+            patch.object(sync_tools, "_all_known_users", return_value=[self.USER]),
+            patch.object(sync_tools, "db_file", return_value=path),
+            patch.object(sync_tools, "_flush_queue_for_user", fake_flush),
+        ):
+            async with sync_tools._get_user_lock("me"):
+                task = asyncio.create_task(sync_tools._background_queues())
+                for _ in range(200):
+                    if len(calls) >= 2:
+                        break
+                    await asyncio.sleep(0.01)
+                task.cancel()
+        assert calls == ["_flush_publish_queue", "group_adds"]
+
+    @pytest.mark.parametrize("module, func", [
+        ("tools.publish_queue", "_flush_publish_queue"),
+        ("tools.groups", "_flush_group_queue"),
+    ])
+    def test_database_is_writable_during_flickr_calls(self, tmp_path, module, func):
+        """A sync process must be able to write while a flush waits on Flickr."""
+        import importlib
+        path = self._db(tmp_path)
+        writes = []
+
+        def fake_post(*args, **kwargs):
+            other = sqlite3.connect(path, timeout=0)
+            try:
+                other.execute("INSERT INTO settings (key, value) VALUES (?, 'x')", (f"k{len(writes)}",))
+                other.commit()
+            finally:
+                other.close()
+            writes.append(args)
+            return {"stat": "ok"}
+
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        with patch("flickr_api._api_post", fake_post):
+            flushed = getattr(importlib.import_module(module), func)(conn)
+        conn.commit()
+        conn.close()
+        assert [r["result"] for r in flushed] == ["success", "success"]
+        assert len(writes) >= 2

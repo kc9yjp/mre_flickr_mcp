@@ -53,6 +53,7 @@ _sync_phase = sync_tools._sync_phase
 _sync_progress = sync_tools._sync_progress
 _run_sync_script = sync_tools._run_sync_script
 _background_refresh = sync_tools._background_refresh
+_background_queues = sync_tools._background_queues
 _background_group_refresh = sync_tools._background_group_refresh
 cancel_sync = sync_tools.cancel_sync
 

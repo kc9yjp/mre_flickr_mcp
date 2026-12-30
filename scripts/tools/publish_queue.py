@@ -213,12 +213,16 @@ def _flush_publish_queue(conn, force: bool = False, item_id: int | None = None) 
 
     flushed = []
     for row in rows:
+        # Save finished work before each Flickr call: syncs may be writing to
+        # this database, so the write lock must not be held across one.
+        conn.commit()
         photo_id = row["photo_id"]
         date_posted = now - _DATE_POSTED_LEAD_SECONDS
         note = None
         try:
             flickr_api._api_post("flickr.photos.setDates", {"photo_id": photo_id, "date_posted": str(date_posted)})
             conn.execute("UPDATE photos SET date_uploaded=? WHERE id=?", (date_posted, photo_id))
+            conn.commit()
         except FlickrAPIError as e:
             logging.warning("publish queue: Flickr rejected resetting date posted for photo %s: %s",
                             photo_id, e.flickr_message)
@@ -250,6 +254,7 @@ def _flush_publish_queue(conn, force: bool = False, item_id: int | None = None) 
             (note, now, row["id"]),
         )
         flushed.append({"photo_id": photo_id, "result": "success" if not note else f"success ({note})"})
+    conn.commit()
     return flushed
 
 

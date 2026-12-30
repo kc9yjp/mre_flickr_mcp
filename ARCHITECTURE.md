@@ -205,8 +205,12 @@ by the server:
   every 10 minutes whether each registered user is due. Each user gets a
   stable random threshold between 2h and 12h (seeded by their last sync
   timestamp, so it doesn't jitter between checks); anyone past 12h always
-  refreshes. On every wake it also flushes any due items in the group-add
-  queue (see below), independent of whether a full sync is due.
+  refreshes.
+- **`_background_queues`** — a separate task that runs due scheduled publishes
+  and group adds (see below) every minute. It doesn't take the sync lock, so
+  an hours-long sync can't delay a scheduled publish; the flush functions
+  commit after each item so they never hold the write lock across a Flickr
+  call.
 - Triggered from three places with identical shape: the `sync` MCP tool,
   the JSON API (`POST /api/sync/{type}`), and the background loop.
 
@@ -215,7 +219,7 @@ daily per-group posting limit, or the caller can deliberately schedule a
 future add (`queue=true`, `retry_at=morning`, `days_offset=2` for
 drip-posting). Either way the attempt lands in this table with a
 `retry_after` timestamp; `_flush_group_queue` (in `tools/groups.py`) is
-called from the background loop, from `get_group_queue`, and from the
+called from `_background_queues`, from `get_group_queue`, and from the
 Workbench Group Queue page's "Post now" / "Post due now" actions, and posts
 anything whose retry window has passed.
 Moderated groups answer with code 6/7 ("added to / already in the pending
@@ -232,7 +236,7 @@ Photo Viewer and Publish Queue page go through the same helpers,
 sending absolute UTC instants picked in the browser's time zone.
 `set_visibility(is_public=true)` drops any waiting entry for that photo so a
 later flush can't reset its date again. `_flush_publish_queue` (in
-`tools/publish_queue.py`) runs from the same places — the background loop,
+`tools/publish_queue.py`) runs from the same places — `_background_queues`,
 `get_publish_queue`, and the Publish Queue page's "Publish now" — and for each due photo first resets its
 date posted to one minute before now (`flickr.photos.setDates`), then makes
 it public (`flickr.photos.setPerms`). Flickr orders photostreams and
