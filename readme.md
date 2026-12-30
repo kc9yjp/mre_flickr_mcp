@@ -247,7 +247,8 @@ See [`playwright/README.md`](playwright/README.md) for details.
 - [WORKBENCH.md](WORKBENCH.md) / [MODEL_CONFIG.md](MODEL_CONFIG.md) — Workbench build log and LLM settings reference
 - [VECTOR_SEARCH.md](VECTOR_SEARCH.md) — optional group semantic search: setup, configuration, and troubleshooting
 - [RELEASING.md](RELEASING.md) — how to tag a release and what the Docker Hub publish workflow does
-- [TODO.md](TODO.md) — planned features
+- [GitHub Issues](https://github.com/kc9yjp/mre_flickr_mcp/issues) — bugs, fixes and planned features
+- [CONTRIBUTING.md](CONTRIBUTING.md) — how to report a bug, suggest a feature, or submit a fix
 - [Docker Hub](https://hub.docker.com/repositories/ejwettstein)
 - [Flickr API docs](https://www.flickr.com/services/api/)
 - [Model Context Protocol](https://modelcontextprotocol.io/)

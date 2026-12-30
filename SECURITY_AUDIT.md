@@ -149,51 +149,18 @@ No hidden admin panels, config files, debug endpoints, or `.env`/`.git` exposure
 
 ## Recommended Fixes
 
-### Priority 1 — Add security headers (partially addressed)
+Tracked in GitHub Issues, which hold the details and current status. Priorities
+were reviewed on December 30, 2026.
 
-`scripts/web.py` now installs a plain-ASGI `SecurityHeadersMiddleware` (outermost) that sets:
+| Issue | Priority | Fix |
+|-------|----------|-----|
+| [#45](https://github.com/kc9yjp/mre_flickr_mcp/issues/45) | Medium | Cloudflare: require TLS 1.2 or newer |
+| [#46](https://github.com/kc9yjp/mre_flickr_mcp/issues/46) | Medium | Stop serving port 8000 over plain HTTP beyond localhost |
+| [#47](https://github.com/kc9yjp/mre_flickr_mcp/issues/47) | Low | Return generic messages for unexpected API errors |
+| [#48](https://github.com/kc9yjp/mre_flickr_mcp/issues/48) | Low | Add the remaining security headers, including a full CSP |
+| [#49](https://github.com/kc9yjp/mre_flickr_mcp/issues/49) | Low | Enable HSTS |
+| [#50](https://github.com/kc9yjp/mre_flickr_mcp/issues/50) | Low | Hide the uvicorn `Server` header |
+| [#51](https://github.com/kc9yjp/mre_flickr_mcp/issues/51) | Low | Tailscale: older CBC ciphers on TLS 1.2 |
 
-- `X-Content-Type-Options: nosniff`
-- `Referrer-Policy: strict-origin-when-cross-origin`
-- `Content-Security-Policy: frame-ancestors 'none'`
-
-This intentionally does **not** enforce the full CSP from the earlier draft. The draft's `img-src` only allowed `live.staticflickr.com`, but Flickr avatars/images also come from `farmN.staticflickr.com` and `www.flickr.com`, so that policy would break the UI. `Cross-Origin-Embedder-Policy: require-corp` was also omitted because it can block Flickr images unless Flickr sends matching CORP headers.
-
-Still recommended (roll out carefully):
-
-- Add `Strict-Transport-Security` only when TLS is terminated in front of the app (or confirm the existing deployment always sets it at the edge).
-- Add `Permissions-Policy` and server-header suppression.
-- Prototype a full content CSP in report-only mode first, including the real Flickr image/avatar hosts (`*.staticflickr.com`, `www.flickr.com`) and any other required connect/script/style sources, then enforce once clean.
-- Consider `X-Frame-Options: DENY` as legacy defense-in-depth alongside `frame-ancestors` (modern browsers prefer the CSP directive).
-
-### Priority 2 — Remove TLS 1.2 CBC ciphers (Tailscale)
-
-Configure Tailscale serve to only offer AEAD ciphers for TLS 1.2, or drop TLS 1.2 entirely.
-
-### Priority 3 — Disable TLS 1.0/1.1 (Cloudflare)
-
-In Cloudflare dashboard: SSL/TLS → Minimum TLS Version → set to 1.2.
-
-### Priority 4 — Block port 8000 (Tailscale)
-
-Ensure port 8000 is firewalled and only reachable via port 443.
-
-### Priority 5 — Suppress Server header
-
-Override uvicorn's server header via Starlette middleware:
-
-```python
-@app.middleware("http")
-async def hide_server_header(request, call_next):
-    response = await call_next(request)
-    response.headers["Server"] = ""
-    return response
-```
-
-### Priority 6 — Sanitize error responses
-
-Replace `str(e)` in `scripts/webapi.py` error responses with generic messages, log details server-side.
-
-### Priority 7 — Enable HSTS in Cloudflare
-
-In Cloudflare dashboard: Edge Certificates → HSTS → Enable with `max-age=31536000`.
+Since the audit, `scripts/web.py` has added `X-Content-Type-Options`,
+`Referrer-Policy` and a CSP that blocks framing.
