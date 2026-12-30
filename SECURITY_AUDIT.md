@@ -149,26 +149,22 @@ No hidden admin panels, config files, debug endpoints, or `.env`/`.git` exposure
 
 ## Recommended Fixes
 
-### Priority 1 — Add security headers
+### Priority 1 — Add security headers (partially addressed)
 
-Add these via Starlette middleware in `scripts/web.py`:
+`scripts/web.py` now installs a plain-ASGI `SecurityHeadersMiddleware` (outermost) that sets:
 
-```python
-@app.middleware("http")
-async def security_headers(request, call_next):
-    response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
-    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https://live.staticflickr.com data:; connect-src 'self' https://api.flickr.com"
-    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
-    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
-    response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
-    response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
-    return response
-```
+- `X-Content-Type-Options: nosniff`
+- `Referrer-Policy: strict-origin-when-cross-origin`
+- `Content-Security-Policy: frame-ancestors 'none'`
+
+This intentionally does **not** enforce the full CSP from the earlier draft. The draft's `img-src` only allowed `live.staticflickr.com`, but Flickr avatars/images also come from `farmN.staticflickr.com` and `www.flickr.com`, so that policy would break the UI. `Cross-Origin-Embedder-Policy: require-corp` was also omitted because it can block Flickr images unless Flickr sends matching CORP headers.
+
+Still recommended (roll out carefully):
+
+- Add `Strict-Transport-Security` only when TLS is terminated in front of the app (or confirm the existing deployment always sets it at the edge).
+- Add `Permissions-Policy` and server-header suppression.
+- Prototype a full content CSP in report-only mode first, including the real Flickr image/avatar hosts (`*.staticflickr.com`, `www.flickr.com`) and any other required connect/script/style sources, then enforce once clean.
+- Consider `X-Frame-Options: DENY` as legacy defense-in-depth alongside `frame-ancestors` (modern browsers prefer the CSP directive).
 
 ### Priority 2 — Remove TLS 1.2 CBC ciphers (Tailscale)
 

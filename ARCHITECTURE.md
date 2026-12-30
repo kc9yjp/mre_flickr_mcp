@@ -200,7 +200,10 @@ by the server:
   but a user's own syncs are serialized so two processes never write the
   same SQLite file concurrently.
 - **`_run_sync_script`** — spawns the subprocess, streams its stdout to the
-  server log, and records `duration_seconds` back into `sync_log`.
+  server log, and records `duration_seconds` back into `sync_log`. Running
+  state (phase, progress, the process itself) is keyed by
+  `(username, sync type)`, so status and Cancel only ever see the caller's
+  own syncs.
 - **`_background_refresh`** — runs forever in the main event loop, checking
   every 10 minutes whether each registered user is due. Each user gets a
   stable random threshold between 2h and 12h (seeded by their last sync
@@ -387,6 +390,11 @@ from the per-user database.
 - **CSRF**: `CSRFMiddleware` skips MCP paths, checks an `X-CSRF-Token`
   header against the session for `/api/*` POSTs, and checks a form field for
   the (few remaining) traditional form posts.
+- **Security headers**: `SecurityHeadersMiddleware` (outermost, plain ASGI so
+  SSE streams aren't wrapped) adds `X-Content-Type-Options`,
+  `Referrer-Policy`, and a CSP that only sets `frame-ancestors 'none'`. A
+  content-source CSP must allow every Flickr image host, so trial it in
+  report-only mode first.
 - **Static caching**: `StaticCacheMiddleware` gives `/app/assets/*`
   (content-hashed by Vite) an immutable long-lived cache header, while
   `/app/*` itself (the unhashed `index.html` shell) gets `no-cache` so a

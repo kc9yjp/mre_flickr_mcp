@@ -882,7 +882,7 @@ async def api_sync_trigger(request: Request):
         return JSONResponse({"error": f"unknown sync type: {sync_type}"}, status_code=400)
 
     username = user["username"]
-    if _get_user_lock(username or "_single_user").locked():
+    if _get_user_lock(username).locked():
         return JSONResponse({"started": False, "reason": "sync already running"}, status_code=409)
 
     full = request.query_params.get("full") == "1"

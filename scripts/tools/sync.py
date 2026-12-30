@@ -33,10 +33,14 @@ QUEUE_CHECK_INTERVAL = 60     # 1 minute — how often due publishes / group add
 GROUP_REFRESH_INTERVAL = 1800  # 30 minutes — joined-groups list only, see _background_group_refresh
 
 _user_locks: dict[str, asyncio.Lock] = {}  # username -> per-user sync lock
-_active_syncs: dict[str, float] = {}       # label -> start timestamp
-_sync_phase: dict[str, str] = {}           # label -> "flickr" | "model", while running
-_sync_progress: dict[str, dict] = {}       # label -> {"done", "total", "started"}, while in the "model" phase
-_active_processes: dict[str, asyncio.subprocess.Process] = {}  # label -> live subprocess, for cancellation
+
+# Running-sync state, keyed by (username, sync type) so users never see or
+# cancel each other's syncs.
+SyncKey = tuple[str, str]
+_active_syncs: dict[SyncKey, float] = {}   # start timestamp
+_sync_phase: dict[SyncKey, str] = {}       # "flickr" | "model", while running
+_sync_progress: dict[SyncKey, dict] = {}   # {"done", "total", "started"}, while in the "model" phase
+_active_processes: dict[SyncKey, asyncio.subprocess.Process] = {}  # live subprocess, for cancellation
 
 # Substring (case-insensitive) a sync script prints to stdout right before it
 # starts calling an LLM, e.g. sync_groups.py's "Generating AI group summaries...".
@@ -49,13 +53,22 @@ _MODEL_PHASE_MARKER = "generating ai"
 _PROGRESS_RE = re.compile(r"^\s*Summary (\d+)/(\d+):")
 
 
-def _get_user_lock(username: str) -> asyncio.Lock:
+def _sync_user(username: str | None) -> str:
+    """Normalize a username for sync tracking keys/locks.
+
+    Empty usernames collapse to a single sentinel so lock, status, and cancel
+    all agree on identity even in single-user/legacy contexts.
+    """
+    return (username or "").strip() or "_single_user"
+
+
+def _get_user_lock(username: str | None) -> asyncio.Lock:
     """Return the per-user sync lock, creating it on first access.
 
     Using a per-user lock means a long sync for one user (e.g. engagement)
     never blocks another user's sync from running concurrently.
     """
-    return _user_locks.setdefault(username, asyncio.Lock())
+    return _user_locks.setdefault(_sync_user(username), asyncio.Lock())
 
 TOOLS = [
     Tool(
@@ -126,7 +139,7 @@ async def _sync(args):
 
 async def _run_sync_script(
     path: str,
-    label: str,
+    sync_type: str,
     extra_args: list[str] | None = None,
     username: str | None = None,
     nsid: str | None = None,
@@ -134,7 +147,7 @@ async def _run_sync_script(
     """Spawn a sync script subprocess, streaming and logging its output live.
 
     Output is read line-by-line as it's produced (rather than buffered until
-    exit) so ``_sync_phase[label]`` can flip from "flickr" to "model" the
+    exit) so ``_sync_phase`` can flip from "flickr" to "model" the
     moment a script announces it's starting AI summarization — the sync page
     polls this to show which phase is in flight.
 
@@ -145,9 +158,12 @@ async def _run_sync_script(
 
     Returns the process exit code (0 = success).
     """
+    user = _sync_user(username)
+    key = (user, sync_type)
+    label = f"{sync_type}/{user}"  # for logs only
     started = time.time()
-    _active_syncs[label] = started
-    _sync_phase[label] = "flickr"
+    _active_syncs[key] = started
+    _sync_phase[key] = "flickr"
     logging.info("Sync starting: %s", label)
     try:
         p = await asyncio.create_subprocess_exec(
@@ -155,18 +171,18 @@ async def _run_sync_script(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
-        _active_processes[label] = p
+        _active_processes[key] = p
         assert p.stdout is not None
         async for raw_line in p.stdout:
             line = raw_line.decode(errors="replace").rstrip()
             if line:
                 logging.info("[%s] %s", label, line)
                 if _MODEL_PHASE_MARKER in line.lower():
-                    _sync_phase[label] = "model"
+                    _sync_phase[key] = "model"
                 m = _PROGRESS_RE.match(line)
                 if m:
                     done, total = int(m.group(1)), int(m.group(2))
-                    prog = _sync_progress.setdefault(label, {"started": time.time()})
+                    prog = _sync_progress.setdefault(key, {"started": time.time()})
                     prog["done"], prog["total"] = done, total
         await p.wait()
         duration = int(time.time() - started)
@@ -175,7 +191,6 @@ async def _run_sync_script(
         else:
             logging.info("Sync completed: %s (%ds)", label, duration)
         # Record duration — use per-user DB if username is known.
-        sync_type = label.split("/")[0]  # strip "/username" suffix used in background refresh
         try:
             ctx = get_db_for_user(username, nsid) if username else get_db()
             with ctx as conn:
@@ -188,35 +203,26 @@ async def _run_sync_script(
             logging.warning("Sync duration update failed for %s: %s", label, e)
         return p.returncode
     finally:
-        _active_syncs.pop(label, None)
-        _sync_phase.pop(label, None)
-        _sync_progress.pop(label, None)
-        _active_processes.pop(label, None)
+        _active_syncs.pop(key, None)
+        _sync_phase.pop(key, None)
+        _sync_progress.pop(key, None)
+        _active_processes.pop(key, None)
 
 
-def cancel_sync(sync_type: str, username: str | None = None) -> bool:
-    """Terminate the subprocess backing a running sync, if any.
+def cancel_sync(sync_type: str, username: str | None) -> bool:
+    """Terminate the subprocess backing *username*'s running sync, if any.
 
-    Matches labels the same way ``_build_sync_rows`` groups them for display:
-    a bare label (single-user trigger) or ``"{type}/{username}"`` (background
-    refresh / post-login sync). When *username* is given, only a matching
-    per-user label — or a bare label when no per-user one is active — is
-    cancelled, so one user's Cancel click can't kill another user's sync.
+    Other users' syncs of the same type are never touched.
 
     Killing mid-run is safe: each sync phase commits its own work as it goes
     (e.g. one group's AI summary at a time), so a cancelled run just leaves
     the remaining items flagged for the next sync rather than corrupting data.
     """
-    for label, proc in list(_active_processes.items()):
-        base, _, suffix = label.partition("/")
-        if base != sync_type:
-            continue
-        if suffix and username and suffix != username:
-            continue
-        if proc.returncode is None:
-            proc.terminate()
-            return True
-    return False
+    proc = _active_processes.get((_sync_user(username), sync_type))
+    if proc is None or proc.returncode is not None:
+        return False
+    proc.terminate()
+    return True
 
 
 def _flush_queue_for_user(user: dict, flush=None) -> list[dict]:
@@ -300,7 +306,7 @@ async def _background_group_refresh():
             username = user["username"]
             if not os.path.exists(db_file(username)):
                 continue
-            if "groups" in _active_syncs or f"groups/{username}" in _active_syncs:
+            if (username, "groups") in _active_syncs:
                 continue
             try:
                 added, removed = await asyncio.to_thread(_refresh_groups_for_user, user)
@@ -357,7 +363,7 @@ async def _background_refresh():
                     async with _get_user_lock(username):
                         await _run_sync_script(
                             SYNC_SCRIPT,
-                            f"photos/{username}",
+                            "photos",
                             extra_args=user_args,
                             username=username,
                             nsid=nsid,
@@ -365,21 +371,21 @@ async def _background_refresh():
                         await asyncio.gather(
                             _run_sync_script(
                                 os.path.join(scripts_dir, "sync_contacts.py"),
-                                f"contacts/{username}",
+                                "contacts",
                                 extra_args=user_args,
                                 username=username,
                                 nsid=nsid,
                             ),
                             _run_sync_script(
                                 os.path.join(scripts_dir, "sync_groups.py"),
-                                f"groups/{username}",
+                                "groups",
                                 extra_args=user_args,
                                 username=username,
                                 nsid=nsid,
                             ),
                             _run_sync_script(
                                 os.path.join(scripts_dir, "sync_albums.py"),
-                                f"albums/{username}",
+                                "albums",
                                 extra_args=user_args,
                                 username=username,
                                 nsid=nsid,
@@ -387,7 +393,7 @@ async def _background_refresh():
                         )
                         await _run_sync_script(
                             os.path.join(scripts_dir, "sync_engagement.py"),
-                            f"engagement/{username}",
+                            "engagement",
                             extra_args=user_args,
                             username=username,
                             nsid=nsid,
