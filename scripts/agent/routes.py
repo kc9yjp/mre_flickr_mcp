@@ -573,6 +573,37 @@ async def prompts_reset_all(request: Request):
     return JSONResponse({"prompts": prompts})
 
 
+async def notes_collection(request: Request):
+    user = _session_user(request)
+    if not user:
+        return _unauthorized()
+    return JSONResponse({"notes": prompts_store.list_notes(user["nsid"])})
+
+
+async def notes_delete(request: Request):
+    user = _session_user(request)
+    if not user:
+        return _unauthorized()
+    if not prompts_store.delete_note(user["nsid"], request.path_params["id"]):
+        return JSONResponse({"error": "note not found"}, status_code=404)
+    return JSONResponse({"ok": True})
+
+
+async def notes_promote(request: Request):
+    """Turn an agent's note into a standing rule. Body: {"text": the note as shown}."""
+    user = _session_user(request)
+    if not user:
+        return _unauthorized()
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    if prompts_store.promote_note(user["nsid"], request.path_params["id"], body.get("text") or "") is None:
+        return JSONResponse(
+            {"error": "This note was changed or deleted since you loaded it. Review it again."}, status_code=409)
+    return JSONResponse({"ok": True})
+
+
 async def prompt_categories_create(request: Request):
     user = _session_user(request)
     if not user:
@@ -691,6 +722,9 @@ def api_routes() -> list[Route]:
         Route("/api/prompts/{id}",       endpoint=prompts_update, methods=["POST"]),
         Route("/api/prompts/{id}/delete", endpoint=prompts_delete, methods=["POST"]),
         Route("/api/prompts/{id}/reset", endpoint=prompts_reset, methods=["POST"]),
+        Route("/api/notes",              endpoint=notes_collection, methods=["GET"]),
+        Route("/api/notes/{id:int}/delete",  endpoint=notes_delete, methods=["POST"]),
+        Route("/api/notes/{id:int}/promote", endpoint=notes_promote, methods=["POST"]),
         Route("/api/prompt-categories",  endpoint=prompt_categories_create, methods=["POST"]),
         Route("/api/prompt-categories/{id}", endpoint=prompt_categories_update, methods=["POST"]),
         Route("/api/prompt-categories/{id}/delete", endpoint=prompt_categories_delete, methods=["POST"]),

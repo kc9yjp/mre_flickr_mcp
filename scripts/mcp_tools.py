@@ -10,7 +10,7 @@ from mcp.types import TextContent
 import flickr_api
 from db import get_db  # noqa: F401 — imported so tests can patch db.get_db
 from flickr_api import _api_get, _api_post, _load_credentials, _load_env  # noqa: F401
-from tools import albums, contacts, galleries, groups, photos, publish_queue
+from tools import albums, contacts, galleries, groups, memory, photos, publish_queue
 from tools import sync as sync_tools
 
 # Sent to MCP clients in the initialize handshake, which add it to the
@@ -20,6 +20,9 @@ INSTRUCTIONS = """\
 Tools for managing the logged-in user's own Flickr account: their photos, albums, \
 group pools, contacts, and galleries.
 
+- Before starting work, call get_memory for the user's rules and workflows, and follow \
+them. When a task matches a workflow, use get_workflow. Save lasting facts and \
+preferences with save_note.
 - The local cache (search_photos, find_albums, find_groups, and the stats tools) only \
 holds the user's own library, synced periodically. A cache miss is not "not found": \
 get_photo, get_photo_contexts, and get_group_info fall back to the live API and work \
@@ -57,7 +60,7 @@ _background_queues = sync_tools._background_queues
 _background_group_refresh = sync_tools._background_group_refresh
 cancel_sync = sync_tools.cancel_sync
 
-_ALL_MODULES = [photos, albums, groups, contacts, galleries, publish_queue, sync_tools]
+_ALL_MODULES = [photos, albums, groups, contacts, galleries, publish_queue, memory, sync_tools]
 
 _HANDLERS: dict = {}
 for _mod in _ALL_MODULES:

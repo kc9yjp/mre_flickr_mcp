@@ -25,7 +25,8 @@ HEADERS = {"X-CSRF-Token": CSRF}
 @pytest.fixture(autouse=True)
 def _creds_dir(tmp_path):
     creds_dir = str(tmp_path / "flickr_mcp_creds")
-    with patch("agent.settings._CREDS_BASE", creds_dir):
+    with patch("agent.settings._CREDS_BASE", creds_dir), \
+         patch("agent.prompts_store._CREDS_BASE", creds_dir):
         yield
 
 
@@ -536,3 +537,25 @@ def test_llm_models_survives_context_hints_failure(client, monkeypatch):
     body = resp.json()
     assert body["models"] == ["a"]
     assert body["context_hints"] == {}
+
+
+# --- agent notes ---
+
+def test_notes_list_promote_delete(client):
+    client.get("/seed")
+    from agent import prompts_store
+    keep = prompts_store.add_note(NSID, "Short titles", "claude-ai")
+    drop = prompts_store.add_note(NSID, "Wrong", "claude-ai")
+
+    notes = client.get("/api/notes").json()["notes"]
+    assert {n["text"] for n in notes} == {"Short titles", "Wrong"}
+
+    url = f"/api/notes/{keep['id']}/promote"
+    assert client.post(url, json={"text": "something else"}, headers=HEADERS).status_code == 409
+    assert client.post(url, json={"text": "Short titles"}, headers=HEADERS).status_code == 200
+    assert "Short titles" in prompts_store.get_prompt_by_code(NSID, "user-memory")["text"]
+
+    url = f"/api/notes/{drop['id']}/delete"
+    assert client.post(url, json={}, headers=HEADERS).status_code == 200
+    assert client.post(url, json={}, headers=HEADERS).status_code == 404
+    assert client.get("/api/notes").json()["notes"] == []

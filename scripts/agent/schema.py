@@ -21,6 +21,7 @@ WRITE_TOOLS: frozenset[str] = frozenset({
     "schedule_publish",
     # Local-DB writes
     "remove_from_queue", "cancel_scheduled_publish", "set_group_note", "update_group",
+    "save_note", "update_note", "delete_note",
     "protect_contact", "add_to_never_follow",
     "add_to_keeper_list", "remove_from_keeper_list",
     # Long-running

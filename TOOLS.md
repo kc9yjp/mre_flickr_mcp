@@ -1,6 +1,6 @@
 # MCP Tools
 
-Full catalog of the 78 MCP tools exposed by this server, grouped by the
+Full catalog of the 83 MCP tools exposed by this server, grouped by the
 module that defines them under `scripts/tools/`. See
 [ARCHITECTURE.md](ARCHITECTURE.md#mcp-tool-layer) for how these are
 aggregated, dispatched, and threaded.
@@ -135,6 +135,21 @@ confirmation UI provides.
 | `cancel_scheduled_publish` | ✍️ | `photo_id`* | Take a photo out of the publish queue (waiting or failed); it stays private. |
 
 In the Workbench, schedule a private photo from the **Publishing** section of the Photo Viewer, and manage the queue (change time, publish now, unschedule, retry or dismiss failures) on the **Publish Queue** page. Queued group adds have a matching **Group Queue** page.
+
+## Memory (`tools/memory.py`) — 5 tools
+
+Shares the Workbench's Standing memory (the user's rules) and workflow prompts
+with every connected agent. Both are read-only here: agents save **notes**,
+which are returned as background information rather than instructions, and only
+the user can turn a note into a rule (Workbench → Prompts → Agent notes).
+
+| Tool | Write | Parameters | Description |
+|---|:---:|---|---|
+| `get_memory` | | | The user's rules, the list of workflows, and saved notes. Agents are told to call it before starting work. |
+| `get_workflow` | | `code`, `photo_id` | One workflow's instructions with placeholders filled in. Omit `code` to list them. |
+| `save_note` | ✍️ | `text`* | Save a note for later sessions (up to 2,000 characters, 200 notes). |
+| `update_note` | ✍️ | `note_id`*, `text`* | Replace a note's text. |
+| `delete_note` | ✍️ | `note_id`* | Delete a note. |
 
 ## Sync (`tools/sync.py`) — 1 tool
 

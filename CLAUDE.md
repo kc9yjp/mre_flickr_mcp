@@ -153,7 +153,7 @@ keeper_list       — photo_id, note (photos flagged as worth keeping despite we
 
 ## MCP Tools
 
-78 tools across `scripts/tools/{photos,albums,groups,contacts,galleries,publish_queue,sync}.py`.
+83 tools across `scripts/tools/{photos,albums,groups,contacts,galleries,publish_queue,memory,sync}.py`.
 See **[TOOLS.md](TOOLS.md)** for the full catalog with parameters — kept
 there rather than duplicated here so there's one place to update when tools
 change. A few worth knowing up front:
@@ -164,6 +164,10 @@ change. A few worth knowing up front:
 - `find_albums` / `find_groups` — keyword search over the local cache,
   favoring recall (see "Key Implementation Details" below); `find_groups`
   also gains an optional semantic path when `WORKBENCH_VECTOR_SEARCH_ENABLED=true`.
+- `get_memory` / `get_workflow` / `save_note` — share the Workbench's Standing
+  memory and workflow prompts with MCP agents. Agents can only write notes,
+  never rules, because they read untrusted text (comments, group
+  descriptions); keep it that way when adding memory tools.
 - `sync` — trigger an incremental (or full/backfill) sync from within MCP.
 
 ## Key Implementation Details

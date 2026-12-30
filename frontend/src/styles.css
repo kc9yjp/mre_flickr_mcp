@@ -2463,6 +2463,18 @@ select:focus {
   margin-left: 20px;
 }
 
+.agent-note {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.agent-note-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .prompt-card-code {
   font-size: 0.6875rem;
   color: var(--ink-muted);
