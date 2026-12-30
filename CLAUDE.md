@@ -23,7 +23,7 @@ out of issues.
 
 GitHub is for application issues only. Anything about this particular
 installation (network, certificates, Cloudflare or Tailscale settings) goes in
-the local, git-ignored `DEPLOYMENT.md`. Never commit that file or copy its
+the local, git-ignored `DEPLOYMENT.md`. Never commit `DEPLOYMENT*.md` or copy its
 contents to GitHub.
 
 ## Local Development
